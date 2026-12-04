@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const db = require('../config/db');
+const pool = db;
 
 // 🔑 1. Авторизація користувача (login)
 const login = async (req, res) => {
@@ -147,9 +148,73 @@ const resetPassword = async (req, res) => {
     }
 };
 
+const googleAuth = async (req, res) => {
+    const { email, full_name, role } = req.body;
+    // Використовуємо pool або db залежно від того, що імпортовано у верхній частині файлу
+    const queryRunner = typeof pool !== 'undefined' ? pool : db;
+
+    try {
+        const userEmail = email || 'google.user@gmail.com';
+        let userResult = await queryRunner.query('SELECT * FROM users WHERE email = $1', [userEmail]);
+        let user = userResult.rows[0];
+
+        if (!user) {
+            const dummyHash = await bcrypt.hash('google_oauth_' + Date.now(), 10);
+            const userRole = role === 'merchant' ? 'merchant' : 'user';
+
+            // Перевіряємо реальні колонки таблиці users (full_name / name / username)
+            const colsRes = await queryRunner.query(`
+        SELECT column_name FROM information_schema.columns WHERE table_name = 'users'
+      `);
+            const cols = new Set(colsRes.rows.map((r) => r.column_name));
+
+            const fields = ['email', 'password_hash', 'role'];
+            const values = [userEmail, dummyHash, userRole];
+
+            if (cols.has('full_name')) {
+                fields.push('full_name');
+                values.push(full_name || 'Google Користувач');
+            } else if (cols.has('name')) {
+                fields.push('name');
+                values.push(full_name || 'Google Користувач');
+            } else if (cols.has('username')) {
+                fields.push('username');
+                values.push(full_name || 'Google Користувач');
+            }
+
+            const placeholders = values.map((_, i) => `$${i + 1}`).join(', ');
+            const insertRes = await queryRunner.query(
+                `INSERT INTO users (${fields.join(', ')}) VALUES (${placeholders}) RETURNING *`,
+                values
+            );
+            user = insertRes.rows[0];
+        }
+
+        const token = jwt.sign(
+            { id: user.id, userId: user.id, role: user.role },
+            process.env.JWT_SECRET || 'secret_key',
+            { expiresIn: '7d' }
+        );
+
+        res.json({
+            token,
+            user: {
+                id: user.id,
+                email: user.email,
+                full_name: user.full_name || user.name || user.username || 'Google Користувач',
+                role: user.role
+            }
+        });
+    } catch (err) {
+        console.error('ДЕТАЛЬНА ПОМИЛКА GOOGLE AUTH:', err.message);
+        res.status(500).json({ error: err.message });
+    }
+};
+
 module.exports = {
     login,
     register,
     forgotPassword,
-    resetPassword
+    resetPassword,
+    googleAuth
 };
