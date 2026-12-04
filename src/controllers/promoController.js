@@ -1,226 +1,372 @@
 const db = require('../config/db');
+const pool = db;
 
-// 1. Отримати всі акції з фільтрацією
+// 1. Отримати всі регіони (міста)
+const getRegions = async (req, res) => {
+    try {
+        const result = await pool.query('SELECT * FROM regions ORDER BY name ASC');
+        res.json(result.rows);
+    } catch (err) {
+        console.error('Помилка getRegions:', err);
+        res.status(500).json({ error: 'Помилка отримання міст' });
+    }
+};
+
+// Додати нове місто
+const createRegion = async (req, res) => {
+    const { name } = req.body;
+    if (!name || !name.trim()) {
+        return res.status(400).json({ error: 'Введіть назву міста' });
+    }
+    try {
+        const existing = await pool.query(
+            'SELECT * FROM regions WHERE LOWER(name) = LOWER($1)',
+            [name.trim()]
+        );
+        if (existing.rows.length > 0) {
+            return res.json(existing.rows[0]);
+        }
+        const result = await pool.query(
+            'INSERT INTO regions (name) VALUES ($1) RETURNING *',
+            [name.trim()]
+        );
+        res.status(201).json(result.rows[0]);
+    } catch (err) {
+        console.error('Помилка createRegion:', err);
+        res.status(500).json({ error: 'Помилка додавання міста' });
+    }
+};
+
+// 2. Отримати всі категорії
+const getCategories = async (req, res) => {
+    try {
+        const result = await pool.query('SELECT * FROM categories ORDER BY id ASC');
+        res.json(result.rows);
+    } catch (err) {
+        console.error('Помилка getCategories:', err);
+        res.status(500).json({ error: 'Помилка отримання категорій' });
+    }
+};
+
+// 3. Отримати всі активні акції (з фільтрами та відсіканням прострочених за end_date)
 const getPromotions = async (req, res) => {
     const { category_id, region_id, search } = req.query;
 
     try {
+        // Гарантуємо наявність колонки end_date
+        await pool.query('ALTER TABLE promotions ADD COLUMN IF NOT EXISTS end_date TIMESTAMP');
+
         let query = `
       SELECT 
-        p.id, 
-        p.title, 
-        p.description, 
-        p.discount_value, 
-        p.image_url,
-        p.link_url,
-        p.start_date, 
-        p.end_date, 
-        p.is_active,
-        pl.id AS place_id,
-        pl.name AS place_name, 
-        pl.address, 
-        pl.logo_url AS place_logo,
+        p.*,
+        pl.name AS place_name,
+        pl.address,
         pl.category_id,
         pl.region_id,
-        r.name AS region_name,
-        c.name AS category_name
+        r.name AS region_name
       FROM promotions p
-      JOIN places pl ON p.place_id = pl.id
+      LEFT JOIN places pl ON p.place_id = pl.id
       LEFT JOIN regions r ON pl.region_id = r.id
-      LEFT JOIN categories c ON pl.category_id = c.id
-      WHERE p.is_active = TRUE AND pl.is_verified = TRUE
+      WHERE (p.end_date IS NULL OR p.end_date > NOW())
     `;
+        const params = [];
 
-        const values = [];
-
-        if (region_id && !isNaN(Number(region_id))) {
-            values.push(Number(region_id));
-            query += ` AND pl.region_id = $${values.length}`;
+        if (category_id) {
+            params.push(Number(category_id));
+            query += ` AND pl.category_id = $${params.length}`;
         }
 
-        if (category_id && !isNaN(Number(category_id))) {
-            values.push(Number(category_id));
-            query += ` AND pl.category_id = $${values.length}`;
+        if (region_id) {
+            params.push(Number(region_id));
+            query += ` AND pl.region_id = $${params.length}`;
         }
 
         if (search && search.trim() !== '') {
-            values.push(`%${search.trim().toLowerCase()}%`);
-            query += ` AND (LOWER(p.title) LIKE $${values.length} OR LOWER(pl.name) LIKE $${values.length})`;
+            params.push(`%${search.trim()}%`);
+            query += ` AND (
+        p.title ILIKE $${params.length} OR 
+        p.description ILIKE $${params.length} OR 
+        pl.name ILIKE $${params.length}
+      )`;
         }
 
-        query += ` ORDER BY p.id DESC`;
+        query += ' ORDER BY p.id DESC';
 
-        const result = await db.query(query, values);
+        const result = await pool.query(query, params);
         res.json(result.rows);
-    } catch (error) {
-        console.error('❌ Помилка при отриманні акцій:', error);
-        res.status(500).json({ error: 'Помилка сервера при отриманні акцій' });
+    } catch (err) {
+        console.error('Помилка getPromotions:', err);
+        res.status(500).json({ error: 'Помилка завантаження акцій' });
     }
 };
 
-// 2. Створення нової акції
+// 4. Створити нову акцію (з підтримкою end_date)
 const createPromotion = async (req, res) => {
-    const {
-        place_id,
-        title,
-        description,
-        discount_value,
-        image_url,
-        link_url,
-        start_date,
-        end_date
-    } = req.body;
+    const { place_id, title, description, discount_value, image_url, link_url, end_date } = req.body;
 
     try {
-        if (!place_id || !title) {
-            return res.status(400).json({ error: 'Вкажіть заклад та заголовок акції' });
-        }
+        await pool.query('ALTER TABLE promotions ADD COLUMN IF NOT EXISTS end_date TIMESTAMP');
 
-        const colsRes = await db.query(`
-      SELECT column_name 
-      FROM information_schema.columns 
-      WHERE table_name = 'promotions'
-    `);
-        const existingCols = new Set(colsRes.rows.map((r) => r.column_name));
+        const result = await pool.query(
+            `INSERT INTO promotions (place_id, title, description, discount_value, image_url, link_url, end_date)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING *`,
+            [
+                Number(place_id),
+                title,
+                description || '',
+                discount_value,
+                image_url || '',
+                link_url || null,
+                end_date || null
+            ]
+        );
 
-        const fields = ['place_id', 'title', 'description', 'discount_value'];
-        const values = [
-            Number(place_id),
-            title,
-            description || '',
-            discount_value || 'Знижка'
-        ];
-
-        if (existingCols.has('image_url')) {
-            fields.push('image_url');
-            values.push(image_url || '🎁');
-        }
-
-        if (existingCols.has('link_url')) {
-            fields.push('link_url');
-            values.push(link_url || null);
-        }
-
-        if (existingCols.has('start_date')) {
-            fields.push('start_date');
-            values.push(start_date || new Date());
-        }
-
-        if (existingCols.has('end_date')) {
-            fields.push('end_date');
-            const defaultEnd = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-            values.push(end_date || defaultEnd);
-        }
-
-        if (existingCols.has('is_active')) {
-            fields.push('is_active');
-            values.push(true);
-        }
-
-        const placeholders = values.map((_, idx) => `$${idx + 1}`).join(', ');
-        const query = `
-      INSERT INTO promotions (${fields.join(', ')})
-      VALUES (${placeholders})
-      RETURNING *
-    `;
-
-        const result = await db.query(query, values);
         res.status(201).json(result.rows[0]);
     } catch (err) {
-        console.error('ДЕТАЛЬНА ПОМИЛКА СТВОРЕННЯ АКЦІЇ:', err.message);
-        res.status(500).json({ error: err.message });
+        console.error('Помилка createPromotion:', err);
+        res.status(500).json({ error: 'Помилка створення акції' });
     }
 };
 
-// 3. Редагування акції
-const updatePromotion = async (req, res) => {
-    const { id } = req.params;
-    const { title, description, discount_value, is_active, start_date, end_date, link_url } = req.body;
-
-    try {
-        const checkQuery = `
-      SELECT p.id, pl.merchant_id 
-      FROM promotions p
-      JOIN places pl ON p.place_id = pl.id
-      WHERE p.id = $1
-    `;
-        const checkResult = await db.query(checkQuery, [id]);
-
-        if (checkResult.rows.length === 0) {
-            return res.status(404).json({ error: 'Акцію не знайдено' });
-        }
-
-        if (checkResult.rows[0].merchant_id !== req.user.id && req.user.role !== 'admin') {
-            return res.status(403).json({ error: 'Немає прав для редагування цієї акції' });
-        }
-
-        const updateQuery = `
-      UPDATE promotions
-      SET 
-        title = COALESCE($1, title),
-        description = COALESCE($2, description),
-        discount_value = COALESCE($3, discount_value),
-        is_active = COALESCE($4, is_active),
-        start_date = COALESCE($5, start_date),
-        end_date = COALESCE($6, end_date),
-        link_url = COALESCE($7, link_url)
-      WHERE id = $8
-      RETURNING *
-    `;
-
-        const updated = await db.query(updateQuery, [
-            title, description, discount_value, is_active, start_date, end_date, link_url, id
-        ]);
-
-        res.json({ message: 'Акцію оновлено', promotion: updated.rows[0] });
-    } catch (error) {
-        console.error('❌ Помилка оновлення акції:', error);
-        res.status(500).json({ error: 'Помилка сервера при оновленні акції' });
-    }
-};
-
-// 4. Видалення акції (для власника закладу або Admin)
+// 5. Видалити акцію
 const deletePromotion = async (req, res) => {
     const { id } = req.params;
+    try {
+        await pool.query('DELETE FROM promotions WHERE id = $1', [Number(id)]);
+        res.json({ message: 'Акцію успішно видалено' });
+    } catch (err) {
+        console.error('Помилка deletePromotion:', err);
+        res.status(500).json({ error: 'Помилка видалення акції' });
+    }
+};
+
+// 6. Популярні заклади
+const getPopularPlaces = async (req, res) => {
+    try {
+        await pool.query('ALTER TABLE promotions ADD COLUMN IF NOT EXISTS end_date TIMESTAMP');
+
+        const result = await pool.query(`
+      SELECT 
+        pl.*,
+        COUNT(p.id) FILTER (WHERE p.end_date IS NULL OR p.end_date > NOW()) AS active_promos_count
+      FROM places pl
+      LEFT JOIN promotions p ON pl.id = p.place_id
+      GROUP BY pl.id
+      ORDER BY pl.rating DESC NULLS LAST, pl.id DESC
+      LIMIT 8
+    `);
+        res.json(result.rows);
+    } catch (err) {
+        console.error('Помилка getPopularPlaces:', err);
+        res.status(500).json({ error: 'Помилка отримання популярних закладів' });
+    }
+};
+
+// 7. Детальна інформація про заклад + його активні акції
+const getPlaceById = async (req, res) => {
+    const { id } = req.params;
+    try {
+        await pool.query('ALTER TABLE promotions ADD COLUMN IF NOT EXISTS end_date TIMESTAMP');
+
+        const placeRes = await pool.query(
+            `SELECT pl.*, r.name AS city 
+       FROM places pl 
+       LEFT JOIN regions r ON pl.region_id = r.id 
+       WHERE pl.id = $1`,
+            [Number(id)]
+        );
+
+        if (placeRes.rows.length === 0) {
+            return res.status(404).json({ error: 'Заклад не знайдено' });
+        }
+
+        const promosRes = await pool.query(
+            `SELECT * FROM promotions 
+       WHERE place_id = $1 AND (end_date IS NULL OR end_date > NOW())
+       ORDER BY id DESC`,
+            [Number(id)]
+        );
+
+        res.json({
+            place: placeRes.rows[0],
+            promotions: promosRes.rows
+        });
+    } catch (err) {
+        console.error('Помилка getPlaceById:', err);
+        res.status(500).json({ error: 'Помилка завантаження сторінки закладу' });
+    }
+};
+
+// 8. Заклади поточного мерчанта
+const getMyPlaces = async (req, res) => {
+    const userId = req.user.id || req.user.userId;
+    try {
+        const result = await pool.query(
+            'SELECT * FROM places WHERE owner_id = $1 ORDER BY id DESC',
+            [userId]
+        );
+        res.json(result.rows);
+    } catch (err) {
+        console.error('Помилка getMyPlaces:', err);
+        res.status(500).json({ error: 'Помилка отримання ваших закладів' });
+    }
+};
+
+// 9. Створити заклад
+const createPlace = async (req, res) => {
+    const { name, address, region_id, category_id, logo_url } = req.body;
+    const ownerId = req.user.id || req.user.userId;
 
     try {
-        // Якщо запит робить Адміністратор — видаляємо одразу без перевірки власності
-        if (req.user && req.user.role === 'admin') {
-            const adminDelete = await db.query('DELETE FROM promotions WHERE id = $1 RETURNING *', [id]);
-            if (adminDelete.rows.length === 0) {
-                return res.status(404).json({ error: 'Акцію не знайдено' });
-            }
-            return res.json({ message: 'Акцію успішно видалено адміністратором' });
+        const result = await pool.query(
+            `INSERT INTO places (name, address, region_id, category_id, logo_url, owner_id, is_verified)
+       VALUES ($1, $2, $3, $4, $5, $6, false)
+       RETURNING *`,
+            [name, address, Number(region_id), Number(category_id), logo_url || '', ownerId]
+        );
+        res.status(201).json(result.rows[0]);
+    } catch (err) {
+        console.error('Помилка createPlace:', err);
+        res.status(500).json({ error: 'Помилка створення закладу' });
+    }
+};
+
+// 10. Обране (Favorites)
+const getFavorites = async (req, res) => {
+    const userId = req.user.id || req.user.userId;
+    try {
+        const result = await pool.query(
+            `SELECT p.*, f.promotion_id, pl.name AS place_name
+       FROM favorites f
+       JOIN promotions p ON f.promotion_id = p.id
+       LEFT JOIN places pl ON p.place_id = pl.id
+       WHERE f.user_id = $1 AND (p.end_date IS NULL OR p.end_date > NOW())
+       ORDER BY f.id DESC`,
+            [userId]
+        );
+        res.json(result.rows);
+    } catch (err) {
+        console.error('Помилка getFavorites:', err);
+        res.status(500).json({ error: 'Помилка завантаження обраного' });
+    }
+};
+
+const addFavorite = async (req, res) => {
+    const userId = req.user.id || req.user.userId;
+    const { promotion_id } = req.body;
+    try {
+        await pool.query(
+            'INSERT INTO favorites (user_id, promotion_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+            [userId, Number(promotion_id)]
+        );
+        res.status(201).json({ message: 'Додано в обране' });
+    } catch (err) {
+        console.error('Помилка addFavorite:', err);
+        res.status(500).json({ error: 'Помилка додавання в обране' });
+    }
+};
+
+const removeFavorite = async (req, res) => {
+    const userId = req.user.id || req.user.userId;
+    const { promotion_id } = req.params;
+    try {
+        await pool.query(
+            'DELETE FROM favorites WHERE user_id = $1 AND promotion_id = $2',
+            [userId, Number(promotion_id)]
+        );
+        res.json({ message: 'Видалено з обраного' });
+    } catch (err) {
+        console.error('Помилка removeFavorite:', err);
+        res.status(500).json({ error: 'Помилка видалення з обраного' });
+    }
+};
+
+// 11. Відгуки про заклад (Reviews)
+const getPlaceReviews = async (req, res) => {
+    const { id } = req.params;
+    try {
+        const result = await pool.query(
+            `SELECT r.*, u.full_name 
+       FROM reviews r
+       LEFT JOIN users u ON r.user_id = u.id
+       WHERE r.place_id = $1
+       ORDER BY r.created_at DESC`,
+            [Number(id)]
+        );
+        res.json(result.rows);
+    } catch (err) {
+        console.error('Помилка getPlaceReviews:', err);
+        res.status(500).json({ error: 'Помилка завантаження відгуків' });
+    }
+};
+
+const addPlaceReview = async (req, res) => {
+    const { id } = req.params;
+    const { rating, comment } = req.body;
+    const userId = req.user.id || req.user.userId;
+
+    try {
+        const result = await pool.query(
+            `INSERT INTO reviews (place_id, user_id, rating, comment)
+       VALUES ($1, $2, $3, $4)
+       RETURNING *`,
+            [Number(id), userId, Number(rating), comment]
+        );
+
+        await pool.query(
+            `UPDATE places 
+       SET rating = (SELECT COALESCE(ROUND(AVG(rating)::numeric, 1), 5.0) FROM reviews WHERE place_id = $1)
+       WHERE id = $1`,
+            [Number(id)]
+        );
+
+        res.status(201).json(result.rows[0]);
+    } catch (err) {
+        console.error('Помилка addPlaceReview:', err);
+        res.status(500).json({ error: 'Помилка збереження відгуку' });
+    }
+};
+
+const deleteReview = async (req, res) => {
+    const { id } = req.params;
+    try {
+        const reviewRes = await pool.query('SELECT place_id FROM reviews WHERE id = $1', [Number(id)]);
+        const placeId = reviewRes.rows[0]?.place_id;
+
+        await pool.query('DELETE FROM reviews WHERE id = $1', [Number(id)]);
+
+        if (placeId) {
+            await pool.query(
+                `UPDATE places 
+         SET rating = (SELECT COALESCE(ROUND(AVG(rating)::numeric, 1), 4.8) FROM reviews WHERE place_id = $1)
+         WHERE id = $1`,
+                [placeId]
+            );
         }
 
-        // Якщо це Merchant — перевіряємо, чи належить акція його закладу
-        const checkQuery = `
-      SELECT p.id, pl.merchant_id 
-      FROM promotions p
-      JOIN places pl ON p.place_id = pl.id
-      WHERE p.id = $1
-    `;
-        const checkResult = await db.query(checkQuery, [id]);
-
-        if (checkResult.rows.length === 0) {
-            return res.status(404).json({ error: 'Акцію не знайдено' });
-        }
-
-        if (checkResult.rows[0].merchant_id !== req.user.id) {
-            return res.status(403).json({ error: 'Немає прав для видалення цієї акції' });
-        }
-
-        await db.query('DELETE FROM promotions WHERE id = $1', [id]);
-        res.json({ message: 'Акцію успішно видалено' });
-    } catch (error) {
-        console.error('❌ Помилка видалення акції:', error);
-        res.status(500).json({ error: 'Помилка сервера при видаленні акції' });
+        res.json({ message: 'Відгук видалено' });
+    } catch (err) {
+        console.error('Помилка deleteReview:', err);
+        res.status(500).json({ error: 'Помилка видалення відгуку' });
     }
 };
 
 module.exports = {
+    getRegions,
+    createRegion,
+    getCategories,
     getPromotions,
     createPromotion,
-    updatePromotion,
-    deletePromotion
+    deletePromotion,
+    getPopularPlaces,
+    getPlaceById,
+    getMyPlaces,
+    createPlace,
+    getFavorites,
+    addFavorite,
+    removeFavorite,
+    getPlaceReviews,
+    addPlaceReview,
+    deleteReview
 };
