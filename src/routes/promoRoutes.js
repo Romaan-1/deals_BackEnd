@@ -40,6 +40,7 @@ router.get('/promotions', promoController.getPromotions);
 router.post('/promotions', verifyToken, requireMerchant, promoController.createPromotion);
 router.put('/promotions/:id', verifyToken, requireMerchant, promoController.updatePromotion);
 router.delete('/promotions/:id', verifyToken, requireMerchant, promoController.deletePromotion);
+router.put('/promotions/:id', verifyToken, promoController.updatePromotion);
 
 // ОБРАНЕ
 router.get('/favorites', verifyToken, favoriteController.getMyFavorites);

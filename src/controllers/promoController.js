@@ -352,6 +352,48 @@ const deleteReview = async (req, res) => {
     }
 };
 
+// Оновити акцію
+const updatePromotion = async (req, res) => {
+    const { id } = req.params;
+    const { place_id, title, description, discount_value, image_url, link_url, end_date } = req.body;
+
+    try {
+        await pool.query('ALTER TABLE promotions ADD COLUMN IF NOT EXISTS end_date TIMESTAMP');
+
+        const result = await pool.query(
+            `UPDATE promotions
+       SET place_id = $1,
+           title = $2,
+           description = $3,
+           discount_value = $4,
+           image_url = $5,
+           link_url = $6,
+           end_date = $7
+       WHERE id = $8
+       RETURNING *`,
+            [
+                Number(place_id),
+                title,
+                description || '',
+                discount_value,
+                image_url || '',
+                link_url || null,
+                end_date || null,
+                Number(id)
+            ]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(404).json({ error: 'Акцію не знайдено' });
+        }
+
+        res.json(result.rows[0]);
+    } catch (err) {
+        console.error('Помилка updatePromotion:', err);
+        res.status(500).json({ error: 'Помилка оновлення акції' });
+    }
+};
+
 module.exports = {
     getRegions,
     createRegion,
@@ -368,5 +410,6 @@ module.exports = {
     removeFavorite,
     getPlaceReviews,
     addPlaceReview,
-    deleteReview
+    deleteReview,
+    updatePromotion
 };
