@@ -213,17 +213,29 @@ const getMyPlaces = async (req, res) => {
     }
 };
 
-// 9. Створити заклад
+// Створити заклад (з графіком роботи та контактами)
 const createPlace = async (req, res) => {
-    const { name, address, region_id, category_id, logo_url } = req.body;
+    const { name, address, region_id, category_id, logo_url, working_hours, phone } = req.body;
     const ownerId = req.user.id || req.user.userId;
 
     try {
+        await pool.query('ALTER TABLE places ADD COLUMN IF NOT EXISTS working_hours VARCHAR(120)');
+        await pool.query('ALTER TABLE places ADD COLUMN IF NOT EXISTS phone VARCHAR(60)');
+
         const result = await pool.query(
-            `INSERT INTO places (name, address, region_id, category_id, logo_url, owner_id, is_verified)
-       VALUES ($1, $2, $3, $4, $5, $6, false)
+            `INSERT INTO places (name, address, region_id, category_id, logo_url, working_hours, phone, owner_id, is_verified)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, false)
        RETURNING *`,
-            [name, address, Number(region_id), Number(category_id), logo_url || '', ownerId]
+            [
+                name,
+                address,
+                Number(region_id),
+                Number(category_id),
+                logo_url || '',
+                working_hours || null,
+                phone || null,
+                ownerId
+            ]
         );
         res.status(201).json(result.rows[0]);
     } catch (err) {
@@ -394,6 +406,55 @@ const updatePromotion = async (req, res) => {
     }
 };
 
+// Оновити дані закладу
+const updatePlace = async (req, res) => {
+    const { id } = req.params;
+    const { name, address, region_id, category_id, logo_url, working_hours, phone } = req.body;
+    const userId = req.user.id || req.user.userId;
+
+    try {
+        await pool.query('ALTER TABLE places ADD COLUMN IF NOT EXISTS working_hours VARCHAR(120)');
+        await pool.query('ALTER TABLE places ADD COLUMN IF NOT EXISTS phone VARCHAR(60)');
+
+        // Перевіряємо, чи заклад належить поточному мерчанту (або користувач — адмін)
+        const check = await pool.query('SELECT owner_id FROM places WHERE id = $1', [Number(id)]);
+        if (check.rows.length === 0) {
+            return res.status(404).json({ error: 'Заклад не знайдено' });
+        }
+        if (req.user.role !== 'admin' && Number(check.rows[0].owner_id) !== Number(userId)) {
+            return res.status(403).json({ error: 'Немає прав на редагування цього закладу' });
+        }
+
+        const result = await pool.query(
+            `UPDATE places
+       SET name = $1,
+           address = $2,
+           region_id = $3,
+           category_id = $4,
+           logo_url = $5,
+           working_hours = $6,
+           phone = $7
+       WHERE id = $8
+       RETURNING *`,
+            [
+                name,
+                address,
+                Number(region_id),
+                Number(category_id),
+                logo_url || '',
+                working_hours || null,
+                phone || null,
+                Number(id)
+            ]
+        );
+
+        res.json(result.rows[0]);
+    } catch (err) {
+        console.error('Помилка updatePlace:', err);
+        res.status(500).json({ error: 'Помилка оновлення закладу' });
+    }
+};
+
 module.exports = {
     getRegions,
     createRegion,
@@ -411,5 +472,6 @@ module.exports = {
     getPlaceReviews,
     addPlaceReview,
     deleteReview,
-    updatePromotion
+    updatePromotion,
+    updatePlace
 };
