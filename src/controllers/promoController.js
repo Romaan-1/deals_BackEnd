@@ -51,6 +51,20 @@ const getCategories = async (req, res) => {
 // 3. Отримати всі активні акції (з фільтрами та відсіканням прострочених за end_date)
 const getPromotions = async (req, res) => {
     const { category_id, region_id, search } = req.query;
+    let query = `
+  SELECT 
+    p.*,
+    pl.name AS place_name,
+    pl.address,
+    pl.category_id,
+    pl.region_id,
+    r.name AS region_name
+  FROM promotions p
+  LEFT JOIN places pl ON p.place_id = pl.id
+  LEFT JOIN regions r ON pl.region_id = r.id
+  WHERE (p.end_date IS NULL OR p.end_date > NOW())
+    AND pl.is_verified = true
+`;
 
     try {
         // Гарантуємо наявність колонки end_date
@@ -152,6 +166,7 @@ const getPopularPlaces = async (req, res) => {
         COUNT(p.id) FILTER (WHERE p.end_date IS NULL OR p.end_date > NOW()) AS active_promos_count
       FROM places pl
       LEFT JOIN promotions p ON pl.id = p.place_id
+      WHERE pl.is_verified = true
       GROUP BY pl.id
       ORDER BY pl.rating DESC NULLS LAST, pl.id DESC
       LIMIT 8
@@ -243,6 +258,8 @@ const createPlace = async (req, res) => {
         res.status(500).json({ error: 'Помилка створення закладу' });
     }
 };
+
+
 
 // 10. Обране (Favorites)
 const getFavorites = async (req, res) => {

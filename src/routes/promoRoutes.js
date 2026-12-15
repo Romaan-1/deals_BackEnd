@@ -30,6 +30,7 @@ router.get('/places/my', verifyToken, requireMerchant, placeController.getMyPlac
 router.get('/places/:id', placeController.getPlaceById);
 router.post('/places', verifyToken, requireMerchant, placeController.createPlace);
 
+
 // ВІДГУКИ
 router.get('/places/:id/reviews', placeController.getPlaceReviews);
 router.post('/places/:id/reviews', verifyToken, placeController.addReview);
@@ -53,5 +54,6 @@ router.get('/admin/users', verifyToken, requireAdmin, adminController.getAllUser
 router.put('/admin/users/:id/role', verifyToken, requireAdmin, adminController.updateUserRole);
 router.get('/admin/places/pending', verifyToken, requireAdmin, adminController.getPendingPlaces);
 router.put('/admin/places/:id/approve', verifyToken, requireAdmin, adminController.approvePlace);
+
 
 module.exports = router;
