@@ -1,26 +1,26 @@
 const path = require('path');
-// Примусово вказуємо шлях до .env у корені проекту (Promo_BackEnd)
 require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 
 const { Pool } = require('pg');
 
-// ДІАГНОСТИКА: перевірка в консолі
-console.log('--- Перевірка зчитування .env ---');
-console.log('DB_NAME:', process.env.DB_NAME);
-console.log('DB_USER:', process.env.DB_USER);
-console.log('DB_PASSWORD:', process.env.DB_PASSWORD ? 'Зчитано успішно ✅' : 'НЕ ЗЧИТАНО ❌ (undefined)');
-console.log('--------------------------------');
+// Підтримуються два варіанти налаштування:
+//  1) DATABASE_URL=postgres://user:pass@host:5432/db  (зручно для деплою на Render/Railway)
+//  2) окремі DB_HOST / DB_PORT / DB_NAME / DB_USER / DB_PASSWORD  (локальна розробка)
+const pool = process.env.DATABASE_URL
+    ? new Pool({
+        connectionString: process.env.DATABASE_URL,
+        ssl: process.env.DB_SSL === 'true' ? { rejectUnauthorized: false } : undefined
+    })
+    : new Pool({
+        host: process.env.DB_HOST || 'localhost',
+        port: Number(process.env.DB_PORT) || 5432,
+        database: process.env.DB_NAME,
+        user: process.env.DB_USER,
+        password: String(process.env.DB_PASSWORD || '')
+    });
 
-const pool = new Pool({
-    host: process.env.DB_HOST || 'localhost',
-    port: process.env.DB_PORT || 5432,
-    database: process.env.DB_NAME,
-    user: process.env.DB_USER,
-    password: String(process.env.DB_PASSWORD || ''),
-});
-
-pool.on('connect', () => {
-    console.log('✅ Успішно підключено до PostgreSQL');
+pool.on('error', (err) => {
+    console.error('❌ Неочікувана помилка підключення до PostgreSQL:', err.message);
 });
 
 module.exports = pool;

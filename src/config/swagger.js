@@ -1,7 +1,7 @@
 const swaggerDocument = {
     openapi: '3.0.0',
     info: {
-        title: 'LocaSale API',
+        title: 'PromoHUB API',
         version: '1.0.0',
         description: 'REST API платформи локальних знижок та акцій «Promo»'
     },
@@ -580,5 +580,93 @@ const swaggerDocument = {
         }
     }
 };
+
+// ---------- Маршрути, додані у версії 1.1 ----------
+const placeBodySchema = {
+    type: 'object',
+    required: ['name', 'address', 'category_id', 'region_id'],
+    properties: {
+        name: { type: 'string', example: 'Кава на Театральній' },
+        address: { type: 'string', example: 'вул. Театральна, 12' },
+        category_id: { type: 'integer', example: 1 },
+        region_id: { type: 'integer', example: 4 },
+        logo_url: { type: 'string', example: '☕' },
+        working_hours: { type: 'string', example: 'Пн–Нд 08:00–21:00' },
+        phone: { type: 'string', example: '+380 67 000 00 01' }
+    }
+};
+
+Object.assign(swaggerDocument.paths, {
+    '/auth/google': {
+        post: {
+            tags: ['Auth'],
+            summary: 'Вхід через Google (сервер сам перевіряє access_token у Google)',
+            requestBody: {
+                required: true,
+                content: {
+                    'application/json': {
+                        schema: {
+                            type: 'object',
+                            required: ['access_token'],
+                            properties: {
+                                access_token: { type: 'string', description: 'Токен з useGoogleLogin()' },
+                                role: { type: 'string', enum: ['user', 'merchant'], example: 'user' }
+                            }
+                        }
+                    }
+                }
+            },
+            responses: {
+                200: { description: 'token і дані user' },
+                401: { description: 'Google не підтвердив токен' }
+            }
+        }
+    },
+    '/promotions/my': {
+        get: {
+            tags: ['Promotions'],
+            summary: 'Акції моїх закладів, включно з завершеними та тими, що чекають модерації',
+            security: [{ bearerAuth: [] }],
+            responses: { 200: { description: 'Список акцій' }, 403: { description: 'Лише для мерчантів' } }
+        }
+    },
+    '/admin/promotions': {
+        get: {
+            tags: ['Admin'],
+            summary: 'Усі акції платформи з полем is_live (Admin)',
+            security: [{ bearerAuth: [] }],
+            responses: { 200: { description: 'Список усіх акцій' } }
+        }
+    },
+    '/health': {
+        get: {
+            tags: ['Admin'],
+            summary: 'Перевірка, що сервер працює',
+            responses: { 200: { description: '{ status: "ok" }' } }
+        }
+    }
+});
+
+swaggerDocument.paths['/places/{id}'].put = {
+    tags: ['Places'],
+    summary: 'Редагувати заклад (власник або Admin)',
+    security: [{ bearerAuth: [] }],
+    parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+    requestBody: { required: true, content: { 'application/json': { schema: placeBodySchema } } },
+    responses: {
+        200: { description: 'Заклад оновлено' },
+        403: { description: 'Заклад належить іншому власнику' },
+        404: { description: 'Заклад не знайдено' }
+    }
+};
+
+swaggerDocument.paths['/places'].post.summary = 'Створити заклад — потрапляє на модерацію (Merchant / Admin)';
+swaggerDocument.paths['/places'].post.requestBody.content['application/json'].schema = placeBodySchema;
+swaggerDocument.paths['/regions'].post.summary = 'Додати місто (потрібен вхід)';
+swaggerDocument.paths['/regions'].post.security = [{ bearerAuth: [] }];
+swaggerDocument.paths['/categories'].post.summary = 'Створити категорію (Admin)';
+swaggerDocument.paths['/categories'].post.security = [{ bearerAuth: [] }];
+swaggerDocument.paths['/promotions/{id}'].put.summary = 'Редагувати акцію (лише власник закладу або Admin)';
+swaggerDocument.info.version = '1.1.0';
 
 module.exports = swaggerDocument;

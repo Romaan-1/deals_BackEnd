@@ -1,213 +1,215 @@
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
-const jwt = require('jsonwebtoken');
 const db = require('../config/db');
-const pool = db;
+const { signToken, publicUser } = require('../utils/jwt');
+const { isEmail, normalizeEmail, str } = require('../utils/validate');
 
-// 🔑 1. Авторизація користувача (login)
+// Самостійно можна зареєструватися лише як користувач або представник закладу.
+// Роль admin видає тільки інший адміністратор через /admin/users/:id/role.
+const SELF_SERVICE_ROLES = ['user', 'merchant'];
+const MIN_PASSWORD_LENGTH = 6;
+const RESET_TOKEN_TTL_MS = 60 * 60 * 1000; // 1 година
+
+const pickRole = (role) => (SELF_SERVICE_ROLES.includes(role) ? role : 'user');
+
+// Однакова відповідь для «немає такого email» і «невірний пароль»,
+// щоб не можна було перебором дізнатись, які email зареєстровані.
+const INVALID_CREDENTIALS = 'Невірний email або пароль';
+
+// 🔑 1. Вхід
 const login = async (req, res) => {
-    const { email, password } = req.body;
+    const email = normalizeEmail(req.body.email);
+    const password = typeof req.body.password === 'string' ? req.body.password : '';
+
+    if (!email || !password) {
+        return res.status(400).json({ error: 'Заповніть email та пароль' });
+    }
 
     try {
-        if (!email || !password) {
-            return res.status(400).json({ error: 'Заповніть email та пароль' });
-        }
-
-        const result = await db.query('SELECT * FROM users WHERE email = $1', [email.trim().toLowerCase()]);
-
-        if (result.rows.length === 0) {
-            return res.status(400).json({ error: 'Користувача з таким email не знайдено' });
-        }
-
+        const result = await db.query('SELECT * FROM users WHERE email = $1', [email]);
         const user = result.rows[0];
 
-        const isMatch = await bcrypt.compare(password, user.password_hash || user.password);
+        const isMatch = user ? await bcrypt.compare(password, user.password_hash) : false;
         if (!isMatch) {
-            return res.status(400).json({ error: 'Невірний пароль' });
+            return res.status(401).json({ error: INVALID_CREDENTIALS });
         }
 
-        const jwtSecret = process.env.JWT_SECRET || 'fallback_secret_key_2026';
-        const token = jwt.sign(
-            { id: user.id, role: user.role, email: user.email },
-            jwtSecret,
-            { expiresIn: '7d' }
-        );
-
-        res.json({
-            token,
-            user: {
-                id: user.id,
-                full_name: user.full_name,
-                email: user.email,
-                role: user.role
-            }
-        });
-
+        res.json({ token: signToken(user), user: publicUser(user) });
     } catch (error) {
-        console.error('❌ Помилка при авторизації:', error.message);
-        res.status(500).json({ error: `Помилка сервера при вході: ${error.message}` });
+        console.error('❌ Помилка входу:', error.message);
+        res.status(500).json({ error: 'Помилка сервера при вході' });
     }
 };
 
-// 📝 2. Реєстрація користувача (register)
+// 📝 2. Реєстрація
 const register = async (req, res) => {
-    const { email, password, full_name, role } = req.body;
+    const email = normalizeEmail(req.body.email);
+    const password = typeof req.body.password === 'string' ? req.body.password : '';
+    const fullName = str(req.body.full_name, 150);
+    const role = pickRole(req.body.role);
+
+    if (!email || !password || !fullName) {
+        return res.status(400).json({ error: 'Заповніть усі обов\'язкові поля' });
+    }
+    if (!isEmail(email)) {
+        return res.status(400).json({ error: 'Некоректний email' });
+    }
+    if (password.length < MIN_PASSWORD_LENGTH) {
+        return res.status(400).json({ error: `Пароль має містити щонайменше ${MIN_PASSWORD_LENGTH} символів` });
+    }
 
     try {
-        if (!email || !password || !full_name) {
-            return res.status(400).json({ error: 'Заповніть усі обов\'язкові поля' });
-        }
-
-        const existing = await db.query('SELECT * FROM users WHERE email = $1', [email.trim().toLowerCase()]);
+        const existing = await db.query('SELECT id FROM users WHERE email = $1', [email]);
         if (existing.rows.length > 0) {
             return res.status(400).json({ error: 'Користувач з таким email вже існує' });
         }
 
-        const salt = await bcrypt.genSalt(10);
-        const passwordHash = await bcrypt.hash(password, salt);
-
+        const passwordHash = await bcrypt.hash(password, 10);
         const result = await db.query(
-            'INSERT INTO users (email, password_hash, full_name, role) VALUES ($1, $2, $3, $4) RETURNING id, email, full_name, role',
-            [email.trim().toLowerCase(), passwordHash, full_name, role || 'user']
+            `INSERT INTO users (email, password_hash, full_name, role)
+             VALUES ($1, $2, $3, $4)
+             RETURNING id, email, full_name, role`,
+            [email, passwordHash, fullName, role]
         );
 
         const user = result.rows[0];
-        const jwtSecret = process.env.JWT_SECRET || 'fallback_secret_key_2026';
-        const token = jwt.sign(
-            { id: user.id, role: user.role, email: user.email },
-            jwtSecret,
-            { expiresIn: '7d' }
-        );
-
-        res.status(201).json({ token, user });
+        res.status(201).json({ token: signToken(user), user: publicUser(user) });
     } catch (error) {
-        console.error('❌ Помилка реєстрації:', error);
+        console.error('❌ Помилка реєстрації:', error.message);
         res.status(500).json({ error: 'Помилка сервера при реєстрації' });
     }
 };
 
-// 📧 3. Запит на скидання пароля (forgotPassword)
+// 📧 3. Запит на скидання пароля
+// Відповідь завжди однакова, незалежно від того, чи існує email.
 const forgotPassword = async (req, res) => {
-    const { email } = req.body;
+    const email = normalizeEmail(req.body.email);
+    const genericMessage = 'Якщо такий акаунт існує, ми надіслали на email посилання для відновлення пароля.';
+
+    if (!isEmail(email)) {
+        return res.status(400).json({ error: 'Вкажіть коректний email' });
+    }
 
     try {
-        const userRes = await db.query('SELECT * FROM users WHERE email = $1', [email.trim().toLowerCase()]);
+        const userRes = await db.query('SELECT id FROM users WHERE email = $1', [email]);
         if (userRes.rows.length === 0) {
-            return res.status(404).json({ error: 'Користувача з таким email не знайдено' });
+            return res.json({ message: genericMessage });
         }
 
         const token = crypto.randomBytes(32).toString('hex');
-        const expires = new Date(Date.now() + 3600000); // 1 година
+        const expires = new Date(Date.now() + RESET_TOKEN_TTL_MS);
 
         await db.query(
-            'UPDATE users SET reset_token = $1, reset_token_expires = $2 WHERE email = $3',
-            [token, expires, email.trim().toLowerCase()]
+            'UPDATE users SET reset_token = $1, reset_token_expires = $2 WHERE id = $3',
+            [token, expires, userRes.rows[0].id]
         );
 
-        const resetUrl = `http://localhost:5173/reset-password/${token}`;
-        console.log(`\n🔑 ПОСИЛАННЯ ДЛЯ СКИДАННЯ ПАРОЛЯ ДЛЯ ${email}:\n${resetUrl}\n`);
+        const clientUrl = (process.env.CLIENT_URL || 'http://localhost:5173').split(',')[0].trim();
+        const resetUrl = `${clientUrl}/reset-password/${token}`;
 
-        res.json({ message: 'Посилання для відновлення пароля сформовано та надіслано!' });
+        // TODO (BE-09): надсилання листа через nodemailer. Поки посилання видно в консолі сервера.
+        console.log(`\n🔑 Посилання для скидання пароля (${email}):\n${resetUrl}\n`);
+
+        res.json({ message: genericMessage });
     } catch (error) {
-        console.error('❌ Помилка forgotPassword:', error);
+        console.error('❌ Помилка forgotPassword:', error.message);
         res.status(500).json({ error: 'Помилка сервера при обробці запиту' });
     }
 };
 
-// 🔑 4. Встановлення нового пароля (resetPassword)
+// 🔑 4. Новий пароль за токеном із листа
 const resetPassword = async (req, res) => {
-    const { token, newPassword } = req.body;
+    const token = str(req.body.token, 128);
+    const newPassword = typeof req.body.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (!token || newPassword.length < MIN_PASSWORD_LENGTH) {
+        return res.status(400).json({ error: `Пароль має містити щонайменше ${MIN_PASSWORD_LENGTH} символів` });
+    }
 
     try {
-        if (!token || !newPassword || newPassword.length < 6) {
-            return res.status(400).json({ error: 'Пароль повинен містити щонайменше 6 символів' });
-        }
-
         const userRes = await db.query(
-            'SELECT * FROM users WHERE reset_token = $1 AND reset_token_expires > NOW()',
+            'SELECT id FROM users WHERE reset_token = $1 AND reset_token_expires > NOW()',
             [token]
         );
-
         if (userRes.rows.length === 0) {
-            return res.status(400).json({ error: 'Токен відновлення застарів або є недійсним' });
+            return res.status(400).json({ error: 'Посилання для відновлення застаріло або недійсне' });
         }
 
-        const user = userRes.rows[0];
-        const salt = await bcrypt.genSalt(10);
-        const passwordHash = await bcrypt.hash(newPassword, salt);
-
+        const passwordHash = await bcrypt.hash(newPassword, 10);
         await db.query(
             'UPDATE users SET password_hash = $1, reset_token = NULL, reset_token_expires = NULL WHERE id = $2',
-            [passwordHash, user.id]
+            [passwordHash, userRes.rows[0].id]
         );
 
         res.json({ message: 'Пароль успішно змінено! Тепер ви можете увійти.' });
     } catch (error) {
-        console.error('❌ Помилка resetPassword:', error);
+        console.error('❌ Помилка resetPassword:', error.message);
         res.status(500).json({ error: 'Помилка сервера при зміні пароля' });
     }
 };
 
+// 🌐 5. Вхід через Google
+// Фронтенд передає access_token, отриманий від Google. Сервер сам питає Google,
+// кому належить токен, і бере email звідти. Довіряти email із тіла запиту не можна:
+// інакше будь-хто увійде під чужим акаунтом.
+const verifyGoogleAccessToken = async (accessToken) => {
+    const infoRes = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`
+    );
+    if (!infoRes.ok) return null;
+    const info = await infoRes.json();
+
+    // Токен має бути виданий саме для нашого застосунку
+    const clientId = process.env.GOOGLE_CLIENT_ID;
+    if (!clientId || (info.aud !== clientId && info.azp !== clientId)) return null;
+
+    const emailVerified = info.email_verified === true || info.email_verified === 'true';
+    if (!info.email || !emailVerified) return null;
+
+    let name = '';
+    try {
+        const profileRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+            headers: { Authorization: `Bearer ${accessToken}` }
+        });
+        if (profileRes.ok) name = (await profileRes.json()).name || '';
+    } catch {
+        // ім'я необов'язкове
+    }
+
+    return { email: normalizeEmail(info.email), name };
+};
+
 const googleAuth = async (req, res) => {
-    const { email, full_name, role } = req.body;
-    // Використовуємо pool або db залежно від того, що імпортовано у верхній частині файлу
-    const queryRunner = typeof pool !== 'undefined' ? pool : db;
+    const accessToken = str(req.body.access_token, 4096);
+    if (!accessToken) {
+        return res.status(400).json({ error: 'Не передано токен Google' });
+    }
 
     try {
-        const userEmail = email || 'google.user@gmail.com';
-        let userResult = await queryRunner.query('SELECT * FROM users WHERE email = $1', [userEmail]);
-        let user = userResult.rows[0];
-
-        if (!user) {
-            const dummyHash = await bcrypt.hash('google_oauth_' + Date.now(), 10);
-            const userRole = role === 'merchant' ? 'merchant' : 'user';
-
-            // Перевіряємо реальні колонки таблиці users (full_name / name / username)
-            const colsRes = await queryRunner.query(`
-        SELECT column_name FROM information_schema.columns WHERE table_name = 'users'
-      `);
-            const cols = new Set(colsRes.rows.map((r) => r.column_name));
-
-            const fields = ['email', 'password_hash', 'role'];
-            const values = [userEmail, dummyHash, userRole];
-
-            if (cols.has('full_name')) {
-                fields.push('full_name');
-                values.push(full_name || 'Google Користувач');
-            } else if (cols.has('name')) {
-                fields.push('name');
-                values.push(full_name || 'Google Користувач');
-            } else if (cols.has('username')) {
-                fields.push('username');
-                values.push(full_name || 'Google Користувач');
-            }
-
-            const placeholders = values.map((_, i) => `$${i + 1}`).join(', ');
-            const insertRes = await queryRunner.query(
-                `INSERT INTO users (${fields.join(', ')}) VALUES (${placeholders}) RETURNING *`,
-                values
-            );
-            user = insertRes.rows[0];
+        const google = await verifyGoogleAccessToken(accessToken);
+        if (!google) {
+            return res.status(401).json({ error: 'Google не підтвердив вхід. Спробуйте ще раз.' });
         }
 
-        const token = jwt.sign(
-            { id: user.id, userId: user.id, role: user.role },
-            process.env.JWT_SECRET || 'secret_key',
-            { expiresIn: '7d' }
-        );
+        let result = await db.query('SELECT * FROM users WHERE email = $1', [google.email]);
+        let user = result.rows[0];
 
-        res.json({
-            token,
-            user: {
-                id: user.id,
-                email: user.email,
-                full_name: user.full_name || user.name || user.username || 'Google Користувач',
-                role: user.role
-            }
-        });
-    } catch (err) {
-        console.error('ДЕТАЛЬНА ПОМИЛКА GOOGLE AUTH:', err.message);
-        res.status(500).json({ error: err.message });
+        if (!user) {
+            // Випадковий пароль: увійти за паролем можна лише після «Забули пароль?»
+            const randomHash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
+            result = await db.query(
+                `INSERT INTO users (email, password_hash, full_name, role)
+                 VALUES ($1, $2, $3, $4)
+                 RETURNING id, email, full_name, role`,
+                [google.email, randomHash, str(google.name, 150) || 'Користувач Google', pickRole(req.body.role)]
+            );
+            user = result.rows[0];
+        }
+
+        res.json({ token: signToken(user), user: publicUser(user) });
+    } catch (error) {
+        console.error('❌ Помилка входу через Google:', error.message);
+        res.status(500).json({ error: 'Помилка сервера при вході через Google' });
     }
 };
 
@@ -216,5 +218,6 @@ module.exports = {
     register,
     forgotPassword,
     resetPassword,
-    googleAuth
+    googleAuth,
+    verifyGoogleAccessToken
 };
