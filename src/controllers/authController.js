@@ -3,6 +3,8 @@ const bcrypt = require('bcryptjs');
 const db = require('../config/db');
 const { signToken, publicUser } = require('../utils/jwt');
 const { isEmail, normalizeEmail, str } = require('../utils/validate');
+const { sendMail } = require('../utils/mailer');
+const { passwordResetEmail, passwordChangedEmail } = require('../utils/emailTemplates');
 
 // Самостійно можна зареєструватися лише як користувач або представник закладу.
 // Роль admin видає тільки інший адміністратор через /admin/users/:id/role.
@@ -80,8 +82,14 @@ const register = async (req, res) => {
     }
 };
 
-// 📧 3. Запит на скидання пароля
-// Відповідь завжди однакова, незалежно від того, чи існує email.
+// 🔑 3. Запит на відновлення пароля (вимога 116).
+// Відповідь завжди однакова — так не можна перевірити, чи зареєстрований email.
+// У базі зберігається лише SHA-256 від токена: навіть якщо базу вкрадуть, посилання з листів не спрацюють.
+const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
+const RESEND_COOLDOWN_MS = 60 * 1000; // не частіше одного листа на хвилину для однієї адреси
+
+const clientUrl = () => (process.env.CLIENT_URL || 'http://localhost:5173').split(',')[0].trim().replace(/\/$/, '');
+
 const forgotPassword = async (req, res) => {
     const email = normalizeEmail(req.body.email);
     const genericMessage = 'Якщо такий акаунт існує, ми надіслали на email посилання для відновлення пароля.';
@@ -91,24 +99,38 @@ const forgotPassword = async (req, res) => {
     }
 
     try {
-        const userRes = await db.query('SELECT id FROM users WHERE email = $1', [email]);
-        if (userRes.rows.length === 0) {
+        const userRes = await db.query(
+            'SELECT id, full_name, reset_token_expires FROM users WHERE email = $1',
+            [email]
+        );
+        const user = userRes.rows[0];
+        if (!user) return res.json({ message: genericMessage });
+
+        // Захист від засипання скриньки листами: повторний запит протягом хвилини ігноруємо
+        const issuedAt = user.reset_token_expires ? new Date(user.reset_token_expires).getTime() - RESET_TOKEN_TTL_MS : 0;
+        if (Date.now() - issuedAt < RESEND_COOLDOWN_MS) {
             return res.json({ message: genericMessage });
         }
 
         const token = crypto.randomBytes(32).toString('hex');
         const expires = new Date(Date.now() + RESET_TOKEN_TTL_MS);
-
         await db.query(
             'UPDATE users SET reset_token = $1, reset_token_expires = $2 WHERE id = $3',
-            [token, expires, userRes.rows[0].id]
+            [hashToken(token), expires, user.id]
         );
 
-        const clientUrl = (process.env.CLIENT_URL || 'http://localhost:5173').split(',')[0].trim();
-        const resetUrl = `${clientUrl}/reset-password/${token}`;
+        const resetUrl = `${clientUrl()}/reset-password/${token}`;
+        const mail = passwordResetEmail({
+            name: user.full_name,
+            resetUrl,
+            ttlMinutes: Math.round(RESET_TOKEN_TTL_MS / 60000)
+        });
 
-        // TODO (BE-09): надсилання листа через nodemailer. Поки посилання видно в консолі сервера.
-        console.log(`\n🔑 Посилання для скидання пароля (${email}):\n${resetUrl}\n`);
+        // Лист надсилаємо без очікування: відповідь не повинна чекати поштовий сервіс
+        // (інакше за часом відповіді можна було б здогадатися, що email існує)
+        sendMail({ to: email, ...mail })
+            .then(({ provider }) => provider !== 'console' && console.log(`📧 Лист для відновлення пароля надіслано (${provider})`))
+            .catch((err) => console.error('❌ Не вдалося надіслати лист для відновлення пароля:', err.message));
 
         res.json({ message: genericMessage });
     } catch (error) {
@@ -128,18 +150,27 @@ const resetPassword = async (req, res) => {
 
     try {
         const userRes = await db.query(
-            'SELECT id FROM users WHERE reset_token = $1 AND reset_token_expires > NOW()',
-            [token]
+            'SELECT id, email, full_name FROM users WHERE reset_token = $1 AND reset_token_expires > NOW()',
+            [hashToken(token)]
         );
-        if (userRes.rows.length === 0) {
+        const user = userRes.rows[0];
+        if (!user) {
             return res.status(400).json({ error: 'Посилання для відновлення застаріло або недійсне' });
         }
 
         const passwordHash = await bcrypt.hash(newPassword, 10);
         await db.query(
             'UPDATE users SET password_hash = $1, reset_token = NULL, reset_token_expires = NULL WHERE id = $2',
-            [passwordHash, userRes.rows[0].id]
+            [passwordHash, user.id]
         );
+
+        const mail = passwordChangedEmail({
+            name: user.full_name,
+            loginUrl: `${clientUrl()}/login`,
+            forgotUrl: `${clientUrl()}/forgot-password`
+        });
+        sendMail({ to: user.email, ...mail })
+            .catch((err) => console.error('❌ Не вдалося надіслати сповіщення про зміну пароля:', err.message));
 
         res.json({ message: 'Пароль успішно змінено! Тепер ви можете увійти.' });
     } catch (error) {

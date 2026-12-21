@@ -5,7 +5,7 @@ const { checkPlaceAccess } = require('../utils/ownership');
 const { toId, str, isSafeImageValue } = require('../utils/validate');
 
 // Акція вважається активною, якщо вона не вимкнена і ще не закінчилась
-const ACTIVE_PROMO_SQL = `pr.is_active = TRUE AND (pr.end_date IS NULL OR pr.end_date > NOW())`;
+const ACTIVE_PROMO_SQL = `pr.is_active = TRUE AND pr.is_hidden = FALSE AND (pr.end_date IS NULL OR pr.end_date > NOW())`;
 
 // Перевірка та нормалізація полів форми закладу
 const readPlaceForm = (body) => {
@@ -95,11 +95,12 @@ const updatePlace = async (req, res) => {
         const result = await db.query(
             `UPDATE places
              SET name = $1, address = $2, category_id = $3, region_id = $4,
-                 logo_url = $5, working_hours = $6, phone = $7
+                 logo_url = $5, working_hours = $6, phone = $7,
+                 rejection_reason = NULL -- після виправлень відхилений заклад знову йде на модерацію
              WHERE id = $8
              RETURNING *`,
             [data.name, data.address, data.category_id, data.region_id,
-                data.logo_url, data.working_hours, data.phone, placeId]
+            data.logo_url, data.working_hours, data.phone, placeId]
         );
 
         res.json(result.rows[0]);

@@ -4,6 +4,7 @@ require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 const fs = require('fs');
 const crypto = require('crypto');
 const express = require('express');
+const { describeMailer } = require('./utils/mailer');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const cors = require('cors');
@@ -12,6 +13,7 @@ const swaggerUi = require('swagger-ui-express');
 
 const { getSecret } = require('./utils/jwt');
 const { verifyToken } = require('./middlewares/authMiddleware');
+
 // ---------- Перевірка налаштувань до старту ----------
 try {
     getSecret();
@@ -46,7 +48,8 @@ app.use(
             // Без Origin — запити з Postman/curl/Swagger на тому ж сервері
             if (!origin || allowedOrigins.includes(origin)) return cb(null, true);
             return cb(null, false);
-        }
+        },
+        exposedHeaders: ['X-Total-Count']
     })
 );
 
@@ -155,6 +158,7 @@ if (require.main === module) {
     app.listen(PORT, () => {
         console.log(`Сервер запущено на порту ${PORT} 🚀`);
         console.log(`Swagger: http://localhost:${PORT}/api-docs 📖`);
+        console.log(`Пошта: ${describeMailer()} 📧`);
     });
 }
 

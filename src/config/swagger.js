@@ -224,7 +224,12 @@ const swaggerDocument = {
                         required: false,
                         schema: { type: 'string' },
                         description: 'Пошук за назвою акції або закладу'
-                    }
+                    },
+                    { name: 'sort', in: 'query', required: false, schema: { type: 'string', enum: ['newest', 'discount', 'ending_soon', 'rating'] }, description: 'Сортування' },
+                    { name: 'min_discount', in: 'query', required: false, schema: { type: 'integer' }, description: 'Мінімальна знижка у відсотках (30, 50)' },
+                    { name: 'ending_within_hours', in: 'query', required: false, schema: { type: 'integer' }, description: 'Лише акції, що закінчуються протягом N годин' },
+                    { name: 'limit', in: 'query', required: false, schema: { type: 'integer', maximum: 60 }, description: 'Розмір сторінки (без параметра — всі)' },
+                    { name: 'offset', in: 'query', required: false, schema: { type: 'integer' }, description: 'Зсув для пагінації. Загальна кількість — у заголовку X-Total-Count' }
                 ],
                 responses: {
                     200: { description: 'Список активних акцій' }
@@ -554,7 +559,7 @@ const swaggerDocument = {
         '/admin/places/{id}/approve': {
             put: {
                 tags: ['Admin'],
-                summary: 'Підтвердити або відхилити заклад (Admin)',
+                summary: 'Підтвердити заклад (Admin)',
                 security: [{ bearerAuth: [] }],
                 parameters: [
                     { name: 'id', in: 'path', required: true, schema: { type: 'integer' } }
@@ -576,6 +581,88 @@ const swaggerDocument = {
                 responses: {
                     200: { description: 'Статус верифікації закладу оновлено' }
                 }
+            }
+        },
+        '/events': {
+            post: {
+                tags: ['Analytics'],
+                summary: 'Надіслати пачку подій аналітики (перегляд, клік «Забрати», відкриття закладу)',
+                description: 'Токен необов\'язковий. Гостю потрібен visitor_id (8–64 символи). Повтори від того самого відвідувача не рахуються: перегляди — 30 хв, кліки — 1 хв. Події власника закладу й адміна ігноруються.',
+                requestBody: {
+                    required: true,
+                    content: {
+                        'application/json': {
+                            schema: {
+                                type: 'object',
+                                properties: {
+                                    visitor_id: { type: 'string', example: '3f1c2a9e-7b4d-4c1e-9a77-2d5b8e0c1f00' },
+                                    events: {
+                                        type: 'array',
+                                        maxItems: 30,
+                                        items: {
+                                            type: 'object',
+                                            properties: {
+                                                type: { type: 'string', enum: ['view', 'click', 'place_view'] },
+                                                promotion_id: { type: 'integer', example: 1 },
+                                                place_id: { type: 'integer', example: 1 }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                responses: { 202: { description: 'Прийнято, у відповіді — скільки подій записано' }, 400: { description: 'Немає visitor_id або подій' } }
+            }
+        },
+        '/merchant/analytics': {
+            get: {
+                tags: ['Analytics'],
+                summary: 'Статистика закладів мерчанта за 7 або 30 днів (Merchant/Admin)',
+                security: [{ bearerAuth: [] }],
+                parameters: [
+                    { name: 'days', in: 'query', required: false, schema: { type: 'integer', enum: [7, 30] } },
+                    { name: 'place_id', in: 'query', required: false, schema: { type: 'integer' }, description: 'Лише один заклад' }
+                ],
+                responses: {
+                    200: { description: 'totals, previous (попередній період), daily (по днях), top (топ-10 акцій)' },
+                    403: { description: 'Не мерчант або чужий заклад' }
+                }
+            }
+        },
+        '/admin/places/{id}/reject': {
+            put: {
+                tags: ['Admin'],
+                summary: 'Відхилити заклад з причиною (Admin)',
+                security: [{ bearerAuth: [] }],
+                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+                requestBody: {
+                    required: true,
+                    content: { 'application/json': { schema: { type: 'object', required: ['reason'], properties: { reason: { type: 'string', example: 'Додайте робочий телефон' } } } } }
+                },
+                responses: { 200: { description: 'Заклад відхилено' }, 400: { description: 'Не вказано причину' } }
+            }
+        },
+        '/admin/places/rejected': {
+            get: {
+                tags: ['Admin'],
+                summary: 'Відхилені заклади (Admin)',
+                security: [{ bearerAuth: [] }],
+                responses: { 200: { description: 'Список відхилених закладів з причинами' } }
+            }
+        },
+        '/admin/promotions/{id}/visibility': {
+            put: {
+                tags: ['Admin'],
+                summary: 'Приховати або показати акцію (Admin)',
+                security: [{ bearerAuth: [] }],
+                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+                requestBody: {
+                    required: true,
+                    content: { 'application/json': { schema: { type: 'object', required: ['is_hidden'], properties: { is_hidden: { type: 'boolean', example: true }, reason: { type: 'string', example: 'Неправдива знижка' } } } } }
+                },
+                responses: { 200: { description: 'Видимість змінено' } }
             }
         }
     }

@@ -8,9 +8,13 @@ REST API платформи локальних акцій і знижок: Node.
 npm install
 cp .env.example .env        # заповніть DB_* і JWT_SECRET
 createdb -U postgres promo  # або через pgAdmin
-psql -U postgres -d promo -f db/schema.sql
-psql -U postgres -d promo -f db/seed.sql   # тестові дані (необов'язково)
+npm run db:schema           # таблиці
+npm run db:migrate          # міграції з db/migrations
+npm run db:seed             # тестові дані (необов'язково)
 npm run dev                 # http://localhost:5000, Swagger: /api-docs
+```
+
+Команди `db:*` беруть підключення з `.env` і працюють без `psql` (на Windows теж). `npm run db:reset` робить усе три одразу.
 ```
 
 `JWT_SECRET` згенерувати можна так:
@@ -27,8 +31,41 @@ node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 
 ```bash
 pg_dump -U postgres promo > backup.sql   # резервна копія
-psql -U postgres -d promo -f db/migrations/001_cleanup.sql
+npm run db:migrate                       # запускає всі файли db/migrations по черзі
 ```
+
+| Міграція | Що робить |
+|---|---|
+| `001_cleanup.sql` | приводить стару базу до нової схеми |
+| `002_moderation.sql` | приховування акцій (`is_hidden`, `hidden_reason`) і відхилення закладів (`rejection_reason`) |
+| `003_analytics.sql` | таблиця `promotion_events` для аналітики закладів |
+
+## Аналітика для бізнесу
+
+Фронтенд надсилає події пачками на `POST /api/events`: перегляд картки (видно на екрані ≥ 1 с), клік «Забрати», відкриття сторінки закладу. Додавання в обране сервер записує сам. Повтори від того самого відвідувача не рахуються (перегляди — 30 хв), перегляди власника закладу й адміна ігноруються.
+
+Кабінет показує статистику з `GET /api/merchant/analytics?days=7|30&place_id=`: підсумки, порівняння з попереднім періодом, графік по днях (київський час) і топ-10 акцій. `npm run db:seed` додає демо-події за 60 днів, якщо таблиця порожня.
+
+## Листи (відновлення пароля)
+
+Без налаштувань листи не надсилаються, а посилання для відновлення пароля виводиться в консоль сервера. Для розробки цього достатньо.
+
+Щоб листи реально приходили, підключіть **Brevo** (безкоштовно 300 листів на день):
+
+1. Зареєструйтеся на brevo.com.
+2. **Senders, Domains & Dedicated IPs → Senders → Add a sender**: вкажіть адресу, з якої йтимуть листи, і підтвердіть її кодом із пошти.
+3. **SMTP & API → API Keys → Generate a new API key**.
+4. Додайте в `.env`:
+
+```
+BREVO_API_KEY=xkeysib-...
+MAIL_FROM=адреса_з_кроку_2
+MAIL_FROM_NAME=PromoHUB
+```
+
+Після перезапуску сервер напише в консолі, через який сервіс ідуть листи.
+
+Звичайний SMTP (Gmail + nodemailer) тут не використовується, бо безкоштовний Render блокує SMTP-порти. Якщо з'явиться власний домен, можна перейти на Resend: `RESEND_API_KEY=...` і `MAIL_FROM=noreply@ваш-домен`.
 
 ## Тестові акаунти (після seed.sql)
 

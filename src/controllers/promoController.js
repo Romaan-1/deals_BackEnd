@@ -12,6 +12,7 @@ const PROMO_SELECT = `
         pl.region_id,
         pl.rating      AS place_rating,
         pl.is_verified AS place_is_verified,
+        (pl.rejection_reason IS NOT NULL) AS place_is_rejected,
         r.name         AS region_name,
         c.name         AS category_name
     FROM promotions pr
@@ -20,7 +21,7 @@ const PROMO_SELECT = `
     LEFT JOIN categories c ON c.id = pl.category_id
 `;
 
-const ACTIVE_SQL = `pr.is_active = TRUE AND (pr.end_date IS NULL OR pr.end_date > NOW())`;
+const ACTIVE_SQL = `pr.is_active = TRUE AND pr.is_hidden = FALSE AND (pr.end_date IS NULL OR pr.end_date > NOW())`;
 
 // Перевірка полів форми акції
 const readPromoForm = (body) => {
@@ -51,33 +52,71 @@ const readPromoForm = (body) => {
     return { data };
 };
 
-// 📋 1. Публічний каталог: лише активні акції перевірених закладів
+// Відсоток знижки з тексту ("-35%" -> 35, "1+1" -> 0) — для фільтра й сортування
+const DISCOUNT_PERCENT_SQL = `COALESCE(substring(pr.discount_value from '(\\d+)\\s*%')::int, 0)`;
+
+const SORTS = {
+    newest: 'pr.id DESC',
+    discount: `${DISCOUNT_PERCENT_SQL} DESC, pr.id DESC`,
+    ending_soon: 'pr.end_date ASC NULLS LAST, pr.id DESC',
+    rating: 'pl.rating DESC NULLS LAST, pr.id DESC'
+};
+
+// 📋 1. Публічний каталог: лише активні акції перевірених закладів.
+// Параметри: category_id, region_id, search, sort (newest|discount|ending_soon|rating),
+// min_discount (відсоток), ending_within_hours, limit + offset (пагінація).
+// Загальна кількість знайдених акцій повертається в заголовку X-Total-Count.
 const getPromotions = async (req, res) => {
     const categoryId = toId(req.query.category_id);
     const regionId = toId(req.query.region_id);
     const search = str(req.query.search, 100);
+    const minDiscount = Math.min(100, Math.max(0, parseInt(req.query.min_discount, 10) || 0));
+    const endingWithin = Math.min(24 * 30, Math.max(0, parseInt(req.query.ending_within_hours, 10) || 0));
+    const sort = SORTS[req.query.sort] ? req.query.sort : 'newest';
+    const limit = Math.min(60, Math.max(0, parseInt(req.query.limit, 10) || 0)); // 0 = без обмеження
+    const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
 
     const params = [];
-    let query = `${PROMO_SELECT} WHERE pl.is_verified = TRUE AND ${ACTIVE_SQL}`;
+    let where = `WHERE pl.is_verified = TRUE AND ${ACTIVE_SQL}`;
 
     if (categoryId) {
         params.push(categoryId);
-        query += ` AND pl.category_id = $${params.length}`;
+        where += ` AND pl.category_id = $${params.length}`;
     }
     if (regionId) {
         params.push(regionId);
-        query += ` AND pl.region_id = $${params.length}`;
+        where += ` AND pl.region_id = $${params.length}`;
     }
     if (search) {
         params.push(`%${search}%`);
-        query += ` AND (pr.title ILIKE $${params.length}
+        where += ` AND (pr.title ILIKE $${params.length}
                     OR pr.description ILIKE $${params.length}
                     OR pl.name ILIKE $${params.length})`;
     }
-    query += ' ORDER BY pr.id DESC';
+    if (minDiscount) {
+        params.push(minDiscount);
+        where += ` AND ${DISCOUNT_PERCENT_SQL} >= $${params.length}`;
+    }
+    if (endingWithin) {
+        params.push(endingWithin);
+        where += ` AND pr.end_date IS NOT NULL AND pr.end_date <= NOW() + ($${params.length} || ' hours')::interval`;
+    }
 
     try {
-        const result = await db.query(query, params);
+        const countRes = await db.query(
+            `SELECT COUNT(*)::int AS total FROM promotions pr JOIN places pl ON pl.id = pr.place_id ${where}`,
+            params
+        );
+
+        let query = `${PROMO_SELECT} ${where} ORDER BY ${SORTS[sort]}`;
+        const pageParams = [...params];
+        if (limit) {
+            pageParams.push(limit, offset);
+            query += ` LIMIT $${pageParams.length - 1} OFFSET $${pageParams.length}`;
+        }
+
+        const result = await db.query(query, pageParams);
+        res.set('X-Total-Count', String(countRes.rows[0].total));
         res.json(result.rows);
     } catch (error) {
         console.error('❌ Помилка getPromotions:', error.message);
@@ -122,7 +161,7 @@ const createPromotion = async (req, res) => {
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
              RETURNING *`,
             [data.place_id, data.title, data.description, data.discount_value,
-                data.image_url, data.link_url, data.end_date, data.is_active]
+            data.image_url, data.link_url, data.end_date, data.is_active]
         );
 
         const created = result.rows[0];
@@ -163,7 +202,7 @@ const updatePromotion = async (req, res) => {
              WHERE id = $9
              RETURNING *`,
             [data.place_id, data.title, data.description, data.discount_value,
-                data.image_url, data.link_url, data.end_date, isActive, promoId]
+            data.image_url, data.link_url, data.end_date, isActive, promoId]
         );
 
         res.json(result.rows[0]);
