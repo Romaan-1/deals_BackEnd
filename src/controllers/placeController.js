@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const db = require('../config/db');
+const { removeUnusedUploads } = require('../utils/uploads');
 const slugify = require('../utils/slugify');
 const { checkPlaceAccess } = require('../utils/ownership');
 const { toId, str, isSafeImageValue } = require('../utils/validate');
@@ -295,7 +296,39 @@ const deleteReview = async (req, res) => {
     }
 };
 
+// 🗑 Видалити заклад (власник або адмін).
+// Разом із ним видаляються його акції, відгуки, записи в обраному й статистика (ON DELETE CASCADE).
+const deletePlace = async (req, res) => {
+    const placeId = toId(req.params.id);
+    if (!placeId) return res.status(404).json({ error: 'Заклад не знайдено' });
+
+    try {
+        const access = await checkPlaceAccess(req.user, placeId);
+        if (access.error) return res.status(access.status).json({ error: access.error });
+
+        const counts = await db.query(
+            `SELECT (SELECT COUNT(*) FROM promotions WHERE place_id = $1)::int AS promotions,
+                    (SELECT COUNT(*) FROM reviews WHERE place_id = $1)::int AS reviews,
+                    (SELECT COUNT(*) FROM favorites f JOIN promotions pr ON pr.id = f.promotion_id WHERE pr.place_id = $1)::int AS favorites`,
+            [placeId]
+        );
+        const images = await db.query('SELECT image_url FROM promotions WHERE place_id = $1', [placeId]);
+
+        await db.query('DELETE FROM places WHERE id = $1', [placeId]);
+        await removeUnusedUploads([access.place.logo_url, ...images.rows.map((r) => r.image_url)]);
+
+        res.json({
+            message: `Заклад «${access.place.name}» видалено`,
+            deleted: { place: access.place.id, ...counts.rows[0] }
+        });
+    } catch (error) {
+        console.error('❌ Помилка deletePlace:', error.message);
+        res.status(500).json({ error: 'Помилка видалення закладу' });
+    }
+};
+
 module.exports = {
+    deletePlace,
     createPlace,
     updatePlace,
     getPopularPlaces,

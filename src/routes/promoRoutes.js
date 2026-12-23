@@ -34,6 +34,7 @@ router.post('/regions', verifyToken, regionController.createRegion);
 router.get('/places/popular', placeController.getPopularPlaces);
 router.get('/places/my', verifyToken, requireMerchant, placeController.getMyPlaces);
 router.get('/places/:id', optionalAuth, placeController.getPlaceById);
+router.delete('/places/:id', verifyToken, requireMerchant, placeController.deletePlace);
 router.post('/places', verifyToken, requireMerchant, placeController.createPlace);
 router.put('/places/:id', verifyToken, requireMerchant, placeController.updatePlace);
 
@@ -62,6 +63,7 @@ router.delete('/favorites/:promotion_id', verifyToken, favoriteController.remove
 router.get('/admin/stats', verifyToken, requireAdmin, adminController.getAdminStats);
 router.get('/admin/users', verifyToken, requireAdmin, adminController.getAllUsers);
 router.put('/admin/users/:id/role', verifyToken, requireAdmin, adminController.updateUserRole);
+router.get('/admin/places', verifyToken, requireAdmin, adminController.getAllPlaces);
 router.get('/admin/places/pending', verifyToken, requireAdmin, adminController.getPendingPlaces);
 router.put('/admin/places/:id/approve', verifyToken, requireAdmin, adminController.approvePlace);
 router.get('/admin/places/rejected', verifyToken, requireAdmin, adminController.getRejectedPlaces);

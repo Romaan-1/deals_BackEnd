@@ -223,7 +223,35 @@ const getAdminStats = async (req, res) => {
     }
 };
 
+// 🏪 Усі заклади платформи для вкладки «Заклади» в адмінці
+const getAllPlaces = async (req, res) => {
+    try {
+        const result = await db.query(
+            `SELECT p.id, p.name, p.slug, p.address, p.logo_url, p.rating, p.is_verified, p.rejection_reason,
+                    p.created_at, c.name AS category_name, r.name AS region_name,
+                    u.full_name AS merchant_name, u.email AS merchant_email,
+                    CASE WHEN p.is_verified THEN 'verified'
+                         WHEN p.rejection_reason IS NOT NULL THEN 'rejected'
+                         ELSE 'pending' END AS status,
+                    (SELECT COUNT(*) FROM promotions pr WHERE pr.place_id = p.id)::int AS promotions_count,
+                    (SELECT COUNT(*) FROM promotions pr WHERE pr.place_id = p.id
+                       AND pr.is_active AND NOT pr.is_hidden AND (pr.end_date IS NULL OR pr.end_date > NOW()))::int AS active_promotions_count,
+                    (SELECT COUNT(*) FROM reviews rv WHERE rv.place_id = p.id)::int AS reviews_count
+             FROM places p
+             LEFT JOIN categories c ON p.category_id = c.id
+             LEFT JOIN regions r ON p.region_id = r.id
+             LEFT JOIN users u ON p.merchant_id = u.id
+             ORDER BY p.id DESC`
+        );
+        res.json(result.rows);
+    } catch (error) {
+        console.error('❌ Помилка отримання закладів:', error.message);
+        res.status(500).json({ error: 'Помилка сервера' });
+    }
+};
+
 module.exports = {
+    getAllPlaces,
     getAllUsers,
     updateUserRole,
     approvePlace,

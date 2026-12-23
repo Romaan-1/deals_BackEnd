@@ -10,7 +10,11 @@
     "db:schema": "node scripts/db.js schema",
     "db:seed": "node scripts/db.js seed",
     "db:migrate": "node scripts/db.js migrate",
-    "db:reset": "node scripts/db.js reset"
+    "db:reset": "node scripts/db.js reset",
+    "test": "node --test --test-reporter=spec test/unit.test.js test/api.test.js",
+    "test:unit": "node --test --test-reporter=spec test/unit.test.js",
+    "test:api": "node --test --test-reporter=spec test/api.test.js",
+    "test:server": "node scripts/test-server.js"
   },
   "engines": {
     "node": ">=18"

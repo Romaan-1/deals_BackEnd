@@ -56,9 +56,17 @@ app.use(
 app.use(express.json({ limit: '100kb' }));
 
 // ---------- Обмеження частоти запитів ----------
+// За замовчуванням 100 запитів на хвилину з IP (вимога 113). Для автотестів можна підняти через RATE_LIMIT_PER_MIN.
+const limitFromEnv = (name, fallback) => {
+    const n = parseInt(process.env[name], 10);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+};
+
 const apiLimiter = rateLimit({
     windowMs: 60 * 1000,
-    max: 100,
+    max: limitFromEnv('RATE_LIMIT_PER_MIN', 100),
+    // Події аналітики мають свій ліміт і не з'їдають ліміт користувача на звичайні запити
+    skip: (req) => req.path === '/events',
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Забагато запитів з вашого IP. Спробуйте ще раз через хвилину.' }
@@ -66,13 +74,22 @@ const apiLimiter = rateLimit({
 
 const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 15,
+    max: limitFromEnv('AUTH_LIMIT_PER_15MIN', 15),
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Забагато спроб авторизації. Зачекайте 15 хвилин.' }
 });
 
+const eventsLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: limitFromEnv('EVENTS_LIMIT_PER_MIN', 60),
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Забагато подій аналітики' }
+});
+
 app.use('/api/', apiLimiter);
+app.use('/api/events', eventsLimiter);
 app.use('/api/auth/login', authLimiter);
 app.use('/api/auth/register', authLimiter);
 app.use('/api/auth/forgot-password', authLimiter);

@@ -331,6 +331,14 @@ const swaggerDocument = {
             }
         },
         '/places/{id}': {
+            delete: {
+                tags: ['Places'],
+                summary: 'Видалити заклад разом з акціями, відгуками, обраним і статистикою (власник або Admin)',
+                description: 'Завантажені фото закладу та його акцій видаляються з диска, якщо ними більше ніхто не користується.',
+                security: [{ bearerAuth: [] }],
+                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+                responses: { 200: { description: 'Видалено; deleted — скільки акцій, відгуків і записів в обраному зникло' }, 403: { description: 'Чужий заклад' }, 404: { description: 'Не знайдено' } }
+            },
             get: {
                 tags: ['Places'],
                 summary: 'Детальна інформація про заклад та його акції',
@@ -629,6 +637,14 @@ const swaggerDocument = {
                     200: { description: 'totals, previous (попередній період), daily (по днях), top (топ-10 акцій)' },
                     403: { description: 'Не мерчант або чужий заклад' }
                 }
+            }
+        },
+        '/admin/places': {
+            get: {
+                tags: ['Admin'],
+                summary: 'Усі заклади платформи зі статусом, власником і кількістю акцій (Admin)',
+                security: [{ bearerAuth: [] }],
+                responses: { 200: { description: 'status: verified | pending | rejected' } }
             }
         },
         '/admin/places/{id}/reject': {

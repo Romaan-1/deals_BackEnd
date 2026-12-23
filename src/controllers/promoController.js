@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const { removeUnusedUploads } = require('../utils/uploads');
 const { checkPlaceAccess, checkPromotionAccess } = require('../utils/ownership');
 const { toId, str, isSafeImageValue, isSafeLink, parseDate } = require('../utils/validate');
 
@@ -222,6 +223,7 @@ const deletePromotion = async (req, res) => {
         if (access.error) return res.status(access.status).json({ error: access.error });
 
         await db.query('DELETE FROM promotions WHERE id = $1', [promoId]);
+        await removeUnusedUploads([access.promotion.image_url]);
         res.json({ message: 'Акцію успішно видалено' });
     } catch (error) {
         console.error('❌ Помилка deletePromotion:', error.message);

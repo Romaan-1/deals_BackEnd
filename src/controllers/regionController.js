@@ -39,7 +39,11 @@ const createRegion = async (req, res) => {
     const citySlug = slugify(cityName);
 
     try {
-        const existing = await db.query('SELECT * FROM regions WHERE slug = $1', [citySlug]);
+        // Шукаємо і за назвою: у seed.sql slug інший («Коломия» — kolomyia), і без цього з'являвся дубль міста
+        const existing = await db.query(
+            'SELECT * FROM regions WHERE slug = $1 OR name ILIKE $2 ORDER BY id LIMIT 1',
+            [citySlug, cityName]
+        );
         if (existing.rows.length > 0) {
             return res.json(existing.rows[0]);
         }
