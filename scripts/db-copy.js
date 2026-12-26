@@ -1,6 +1,7 @@
 // Копіює локальну базу (DB_* з .env) у хмарну (CLOUD_DATABASE_URL з .env), наприклад у Neon:
 //   npm run db:copy
 // Спершу створює в хмарі таблиці. Якщо там уже є дані — нічого не змінює і зупиняється.
+//   node scripts/db-copy.js --replace — СТЕРТИ дані в хмарі й скопіювати локальну базу заново
 const fs = require('fs');
 const path = require('path');
 require('dotenv').config({ path: path.resolve(__dirname, '../.env'), quiet: true });
@@ -15,14 +16,16 @@ const q = (name) => `"${name}"`;
 
 const columnsOf = async (client, table) => {
     const { rows } = await client.query(
-        `SELECT column_name FROM information_schema.columns
+        `SELECT column_name AS name, is_nullable = 'NO' AS required, column_default IS NOT NULL AS has_default
+         FROM information_schema.columns
          WHERE table_schema = 'public' AND table_name = $1 ORDER BY ordinal_position`,
         [table]
     );
-    return rows.map((r) => r.column_name);
+    return rows;
 };
 
 const main = async () => {
+    const replace = process.argv.includes('--replace');
     const target = process.env.CLOUD_DATABASE_URL;
     if (!target) {
         throw new Error('У .env немає CLOUD_DATABASE_URL — вставте туди рядок підключення з Neon');
@@ -48,28 +51,46 @@ const main = async () => {
         );
         if (outdated.rowCount) throw new Error('Спершу оновіть локальну базу: npm run db:migrate');
 
-        await client.query('BEGIN'); // або копіюється все, або нічого
+        // Таблиці створюємо до транзакції: у міграціях є власні BEGIN/COMMIT, які завершили б нашу
         const migrations = fs.readdirSync(path.join(DB_DIR, 'migrations')).filter((f) => f.endsWith('.sql')).sort();
         for (const file of ['schema.sql', ...migrations.map((f) => path.join('migrations', f))]) {
             await client.query(fs.readFileSync(path.join(DB_DIR, file), 'utf8'));
         }
 
-        for (const table of ['users', 'places', 'promotions']) {
+        await client.query('BEGIN'); // далі або копіюються всі дані, або жодні
+        for (const table of replace ? [] : ['users', 'places', 'promotions']) {
             const { rows } = await client.query(`SELECT COUNT(*)::int AS n FROM ${q(table)}`);
-            if (rows[0].n > 0) throw new Error(`У хмарній базі вже є дані (${table}: ${rows[0].n}). Нічого не змінено.`);
+            if (rows[0].n > 0) throw new Error(`У хмарній базі вже є дані (${table}: ${rows[0].n}).\nЩоб стерти їх і скопіювати локальну базу заново: node scripts/db-copy.js --replace`);
         }
         // Довідники могли з'явитися разом зі схемою — беремо їх з локальної бази
         await client.query(`TRUNCATE ${TABLES.map(q).join(', ')} RESTART IDENTITY CASCADE`);
 
         for (const table of TABLES) {
             const cloudColumns = await columnsOf(client, table);
-            const columns = (await columnsOf(local, table)).filter((c) => cloudColumns.includes(c));
+            const localNames = (await columnsOf(local, table)).map((c) => c.name);
+            const shared = cloudColumns.filter((c) => localNames.includes(c.name));
+            const columns = shared.map((c) => c.name);
+            if (columns.length === 0) {
+                console.log(`➖ ${table}: у локальній базі немає такої таблиці`);
+                continue;
+            }
+            // У старих записах бувають порожні поля, які в новій схемі обов'язкові (напр. start_date).
+            // Для них беремо значення за замовчуванням зі схеми.
+            const useDefault = new Set(shared.filter((c) => c.required && c.has_default).map((c) => c.name));
+            const filled = {};
             const { rows } = await local.query(`SELECT ${columns.map(q).join(', ')} FROM ${q(table)}`);
 
             for (let i = 0; i < rows.length; i += CHUNK) {
                 const params = [];
                 const values = rows.slice(i, i + CHUNK).map((row) => {
-                    const marks = columns.map((c) => `$${params.push(row[c])}`);
+                    const marks = columns.map((c) => {
+                        if (row[c] === null && useDefault.has(c)) {
+                            filled[c] = (filled[c] || 0) + 1;
+                            // Порожнє «активна» локально означає, що акції в каталозі немає — так і лишаємо
+                            return c === 'is_active' ? 'FALSE' : 'DEFAULT';
+                        }
+                        return `$${params.push(row[c])}`;
+                    });
                     return `(${marks.join(', ')})`;
                 });
                 await client.query(`INSERT INTO ${q(table)} (${columns.map(q).join(', ')}) VALUES ${values.join(', ')}`, params);
@@ -83,7 +104,8 @@ const main = async () => {
                     [table]
                 );
             }
-            console.log(`✅ ${table}: ${rows.length}`);
+            const notes = Object.entries(filled).map(([c, n]) => `${c} — ${n}`).join(', ');
+            console.log(`✅ ${table}: ${rows.length}${notes ? ` (порожні поля заповнено: ${notes})` : ''}`);
         }
 
         const uploads = await client.query(
@@ -97,6 +119,10 @@ const main = async () => {
         }
     } catch (err) {
         await client.query('ROLLBACK').catch(() => { });
+        // Підказка, в якій таблиці та рядку проблема
+        // (err.detail не показуємо: там може бути весь рядок разом із хешем пароля)
+        if (err.table) err.message += ` [${[err.table, err.column, err.constraint].filter(Boolean).join(' | ')}]`;
+        err.message += '\nДані в хмарі не змінено.';
         throw err;
     } finally {
         client.release();
