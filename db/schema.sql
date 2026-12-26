@@ -15,15 +15,15 @@ CREATE TABLE IF NOT EXISTS users (
     full_name VARCHAR(150) NOT NULL,
     role VARCHAR(20) NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'merchant', 'admin')),
     reset_token VARCHAR(128),
-    reset_token_expires TIMESTAMP,
-    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    reset_token_expires TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 -- ---------- Міста ----------
 CREATE TABLE IF NOT EXISTS regions (
     id SERIAL PRIMARY KEY,
     name VARCHAR(100) NOT NULL,
     slug VARCHAR(120) NOT NULL UNIQUE,
-    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 -- ---------- Категорії ----------
 CREATE TABLE IF NOT EXISTS categories (
@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS categories (
     name VARCHAR(100) NOT NULL,
     slug VARCHAR(120) NOT NULL UNIQUE,
     icon VARCHAR(16) DEFAULT '🏷️',
-    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 -- ---------- Заклади ----------
 -- merchant_id — власник закладу (users.id з роллю merchant або admin).
@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS places (
         is_verified BOOLEAN NOT NULL DEFAULT FALSE,
         rejection_reason TEXT,
         -- причина відхилення адміном (NULL = на модерації або перевірений)
-        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 -- ---------- Акції ----------
 -- Акція «активна», якщо is_active = TRUE, is_hidden = FALSE і end_date ще не минула (або NULL).
@@ -70,20 +70,20 @@ CREATE TABLE IF NOT EXISTS promotions (
     discount_value VARCHAR(50) NOT NULL,
     image_url TEXT DEFAULT '',
     link_url TEXT,
-    start_date TIMESTAMP NOT NULL DEFAULT NOW(),
-    end_date TIMESTAMP,
+    start_date TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    end_date TIMESTAMPTZ,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     is_hidden BOOLEAN NOT NULL DEFAULT FALSE,
     -- приховано адміністратором
     hidden_reason TEXT,
-    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 -- ---------- Обране ----------
 CREATE TABLE IF NOT EXISTS favorites (
     id SERIAL PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     promotion_id INTEGER NOT NULL REFERENCES promotions(id) ON DELETE CASCADE,
-    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (user_id, promotion_id)
 );
 -- ---------- Відгуки ----------
@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS reviews (
         rating BETWEEN 1 AND 5
     ),
     comment TEXT DEFAULT '',
-    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (place_id, user_id)
 );
 -- ---------- Індекси для фільтрів каталогу ----------
