@@ -4,6 +4,7 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const http = require('http');
 const path = require('path');
 const { ROOT, resetDatabase, startServer, query } = require('./helpers/testServer');
 
@@ -117,6 +118,32 @@ section('Каталог', async (check) => {
     let r = await call('GET', '/promotions');
     const titles = r.data.map((p) => p.title);
     await check('Каталог не показує акції неперевіреного закладу', r.status === 200 && titles.length === 16 && !titles.includes('Фрукти за суперціною'), titles.join(' | '));
+});
+
+section('Одна акція за посиланням «Поділитися»', async (check) => {
+    const list = (await call('GET', '/promotions')).data;
+    const id = list[0].id;
+    let r = await call('GET', `/promotions/${id}`);
+    await check('Гість отримує акцію із закладом і містом', r.status === 200 && r.data.id === id && r.data.place_name === list[0].place_name && r.data.region_name && r.data.is_expired === false, JSON.stringify(r.data));
+    await check('Службові поля модерації не віддаються', !('hidden_reason' in r.data) && !('is_hidden' in r.data));
+
+    const hidden = (await query("SELECT id FROM promotions WHERE title = 'Фрукти за суперціною'"))[0].id;
+    r = await call('GET', `/promotions/${hidden}`);
+    await check('Акція неперевіреного закладу → 404', r.status === 404, r.status);
+
+    const before = (await query('SELECT end_date FROM promotions WHERE id = $1', [id]))[0].end_date;
+    await query("UPDATE promotions SET end_date = NOW() - INTERVAL '1 hour' WHERE id = $1", [id]);
+    r = await call('GET', `/promotions/${id}`);
+    await check('Завершена акція відкривається з is_expired = true', r.status === 200 && r.data.is_expired === true, r.status);
+    await query('UPDATE promotions SET end_date = $2, is_hidden = TRUE WHERE id = $1', [id, before]);
+    r = await call('GET', `/promotions/${id}`);
+    await check('Прихована адміністратором → 404', r.status === 404, r.status);
+    await query('UPDATE promotions SET is_hidden = FALSE WHERE id = $1', [id]);
+
+    const bad = await Promise.all(['999999', 'abc', '0', '1;DROP'].map((v) => call('GET', `/promotions/${encodeURIComponent(v)}`)));
+    await check('Неіснуючий або некоректний id → 404', bad.every((x) => x.status === 404), bad.map((x) => x.status).join(','));
+    r = await call('GET', '/promotions/my');
+    await check('/promotions/my, як і раніше, лише для бізнесу', r.status === 401, r.status);
 });
 
 section('Пагінація, сортування, фільтри (вимоги 102, 122)', async (check) => {
@@ -326,6 +353,70 @@ section('Завантаження фото', async (check) => {
     await check('Завантажений файл віддається', img.status === 200);
     r = await call('POST', '/upload', { token: user, form: imageForm('<?php echo 1; ?>', 'application/x-php', 'shell.php') });
     await check('Не-зображення відхилено', r.status === 400, JSON.stringify(r.data));
+    r = await call('POST', '/upload', { token: user, form: imageForm('<html><script>alert(1)</script></html>', 'image/png', 'fake.png') });
+    await check('HTML під виглядом PNG відхилено', r.status === 400, JSON.stringify(r.data));
+});
+
+// Замість справжнього Cloudflare R2 - маленький сервер, який запам'ятовує запити
+section('Фото в Cloudflare R2', async (check) => {
+    const files = new Map();
+    let broken = false;
+    const storage = http.createServer((req, res) => {
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+            if (broken) return res.writeHead(403).end('<Error><Code>AccessDenied</Code></Error>');
+            if (req.method === 'PUT') files.set(req.url, { type: req.headers['content-type'], auth: req.headers.authorization, body: Buffer.concat(chunks) });
+            if (req.method === 'DELETE') files.delete(req.url);
+            res.writeHead(req.method === 'DELETE' ? 204 : 200).end();
+        });
+    });
+    await new Promise((resolve) => storage.listen(0, '127.0.0.1', resolve));
+    const PUBLIC = 'https://img.example.test';
+    const r2Server = await startServer({
+        port: PORT + 10,
+        env: {
+            R2_ACCOUNT_ID: 'acc', R2_BUCKET: 'promo-test', R2_ACCESS_KEY_ID: 'key', R2_SECRET_ACCESS_KEY: 'secret',
+            R2_PUBLIC_URL: `${PUBLIC}/`, R2_ENDPOINT: `http://127.0.0.1:${storage.address().port}`
+        }
+    });
+    const send = async (method, url, body) => {
+        const form = body instanceof FormData;
+        const res = await fetch(r2Server.api + url, {
+            method,
+            headers: { Authorization: `Bearer ${merchant}`, ...(form ? {} : { 'Content-Type': 'application/json' }) },
+            body: form ? body : body && JSON.stringify(body)
+        });
+        return { status: res.status, data: await res.json().catch(() => null) };
+    };
+
+    try {
+        await check('Під час запуску видно, що фото йдуть у R2', r2Server.output().includes('Cloudflare R2') && !r2Server.output().includes('secret'));
+        const before = uploads().length;
+        let r = await send('POST', '/upload', imageForm());
+        const url = r.data.url;
+        const key = `/promo-test/${String(url).split('/').pop()}`;
+        await check('Повертається публічна адреса фото', r.status === 200 && url.startsWith(`${PUBLIC}/`) && r.data.imageUrl === url, JSON.stringify(r.data));
+        await check('Файл записано у сховище з правильним типом і підписом', files.get(key)?.type === 'image/png' && files.get(key).body.equals(Buffer.from(png)) && /^AWS4-HMAC-SHA256 /.test(files.get(key).auth), [...files.keys()].join());
+        await check('На диск сервера нічого не пишеться', uploads().length === before);
+
+        const placeId = (await query("SELECT p.id FROM places p JOIN users u ON u.id = p.merchant_id WHERE u.email = 'merchant@promohub.ua' AND p.is_verified ORDER BY p.id LIMIT 1"))[0].id;
+        const promo = { place_id: placeId, title: 'Акція з фото', discount_value: '-5%', image_url: url };
+        const first = (await send('POST', '/promotions', promo)).data;
+        const second = (await send('POST', '/promotions', promo)).data;
+        await check('Акції з фото створено', first.id && second.id && first.image_url === url, JSON.stringify(first));
+        await send('DELETE', `/promotions/${first.id}`);
+        await check('Фото лишається, поки ним користується інша акція', files.has(key));
+        await send('DELETE', `/promotions/${second.id}`);
+        await check('Після видалення останньої акції фото прибрано з R2', !files.has(key));
+
+        broken = true;
+        r = await send('POST', '/upload', imageForm());
+        await check('Сховище недоступне → 502 зі зрозумілим текстом', r.status === 502 && /Сховище фото/.test(r.data.error), JSON.stringify(r));
+    } finally {
+        await r2Server.stop();
+        storage.close();
+    }
 });
 
 section('Аналітика (вимога 121)', async (check) => {
@@ -338,14 +429,16 @@ section('Аналітика (вимога 121)', async (check) => {
     await check('Перегляд від гостя записано', r.status === 202 && r.data.accepted === 1, JSON.stringify(r.data));
     r = await ev({ visitor_id: 'test-visitor-0001', events: [{ type: 'view', promotion_id: pizzaPromo.id }] });
     await check('Повторний перегляд того самого відвідувача не рахується', r.data.accepted === 0);
-    r = await ev({ visitor_id: 'test-visitor-0002', events: [
-      { type: 'view', promotion_id: pizzaPromo.id },
-      { type: 'click', promotion_id: pizzaPromo.id },
-      { type: 'click', promotion_id: pizzaPromo.id },
-      { type: 'favorite', promotion_id: pizzaPromo.id },
-      { type: 'view', promotion_id: 999999 },
-      { type: 'place_view', place_id: newPlace.id }
-    ] });
+    r = await ev({
+        visitor_id: 'test-visitor-0002', events: [
+            { type: 'view', promotion_id: pizzaPromo.id },
+            { type: 'click', promotion_id: pizzaPromo.id },
+            { type: 'click', promotion_id: pizzaPromo.id },
+            { type: 'favorite', promotion_id: pizzaPromo.id },
+            { type: 'view', promotion_id: 999999 },
+            { type: 'place_view', place_id: newPlace.id }
+        ]
+    });
     await check('Пачка: view + 1 click + place_view; дубль кліку, favorite від клієнта й неіснуюча акція відкинуті', r.data.accepted === 3, JSON.stringify(r.data));
     r = await ev({ events: [{ type: 'view', promotion_id: pizzaPromo.id }] }, merchant2);
     await check('Перегляди власника закладу не рахуються', r.status === 202 && r.data.accepted === 0);

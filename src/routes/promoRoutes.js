@@ -46,6 +46,7 @@ router.delete('/reviews/:reviewId', verifyToken, placeController.deleteReview);
 // АКЦІЇ
 router.get('/promotions', promoController.getPromotions);
 router.get('/promotions/my', verifyToken, requireMerchant, promoController.getMyPromotions);
+router.get('/promotions/:id', promoController.getPromotionById);
 router.post('/promotions', verifyToken, requireMerchant, promoController.createPromotion);
 router.put('/promotions/:id', verifyToken, requireMerchant, promoController.updatePromotion);
 router.delete('/promotions/:id', verifyToken, requireMerchant, promoController.deletePromotion);

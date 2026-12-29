@@ -67,6 +67,13 @@ const testEnv = (port, clientUrl) => ({
     MAIL_PROVIDER: 'console', // листи лише в консоль, навіть якщо в .env є ключ Brevo
     BREVO_API_KEY: '',
     RESEND_API_KEY: '',
+    // Тести ніколи не пишуть у справжнє сховище, навіть якщо в .env є ключі R2
+    R2_ACCOUNT_ID: '',
+    R2_BUCKET: '',
+    R2_ACCESS_KEY_ID: '',
+    R2_SECRET_ACCESS_KEY: '',
+    R2_PUBLIC_URL: '',
+    R2_ENDPOINT: '',
     RATE_LIMIT_PER_MIN: '100000',
     AUTH_LIMIT_PER_15MIN: '100000',
     EVENTS_LIMIT_PER_MIN: '100000'

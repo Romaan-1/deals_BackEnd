@@ -2,9 +2,9 @@ const path = require('path');
 require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 
 const fs = require('fs');
-const crypto = require('crypto');
 const express = require('express');
 const { describeMailer } = require('./utils/mailer');
+const { UPLOAD_DIR, IMAGE_TYPES, saveImage, describeStorage } = require('./utils/uploads');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const cors = require('cors');
@@ -101,42 +101,35 @@ const swaggerDocument = require('./config/swagger');
 app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerDocument));
 
 // ---------- Завантаження зображень ----------
-const uploadDir = path.join(__dirname, '../uploads');
-if (!fs.existsSync(uploadDir)) {
-    fs.mkdirSync(uploadDir, { recursive: true });
-}
-app.use('/uploads', express.static(uploadDir, { maxAge: '7d' }));
-
-const ALLOWED_IMAGE_TYPES = {
-    'image/jpeg': '.jpg',
-    'image/png': '.png',
-    'image/webp': '.webp',
-    'image/gif': '.gif'
-};
+// Фото зберігаються в Cloudflare R2 або в папці uploads (див. utils/uploads.js)
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '7d' }));
 
 const upload = multer({
-    storage: multer.diskStorage({
-        destination: (req, file, cb) => cb(null, uploadDir),
-        // Ім'я файлу генерує сервер, розширення — за типом, а не з імені від клієнта
-        filename: (req, file, cb) =>
-            cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ALLOWED_IMAGE_TYPES[file.mimetype]}`)
-    }),
-    limits: { fileSize: 5 * 1024 * 1024 },
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 5 * 1024 * 1024, files: 1 },
     fileFilter: (req, file, cb) => {
-        if (ALLOWED_IMAGE_TYPES[file.mimetype]) return cb(null, true);
+        if (IMAGE_TYPES.includes(file.mimetype)) return cb(null, true);
         cb(new multer.MulterError('LIMIT_UNEXPECTED_FILE', 'image'));
     }
 });
 
 // 🖼️ Лише для авторизованих користувачів
-app.post('/api/upload', verifyToken, upload.single('image'), (req, res) => {
+app.post('/api/upload', verifyToken, upload.single('image'), async (req, res) => {
     if (!req.file) {
         return res.status(400).json({ error: 'Будь ласка, оберіть файл зображення' });
     }
-    const relativeUrl = `/uploads/${req.file.filename}`;
-    const publicBase = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
-    // url — відносний шлях (фронтенд сам додає адресу сервера), imageUrl — повна адреса
-    res.json({ url: relativeUrl, imageUrl: `${publicBase}${relativeUrl}` });
+    try {
+        const url = await saveImage(req.file.buffer);
+        if (!url) return res.status(400).json({ error: 'Дозволені лише зображення JPG, PNG, WEBP або GIF' });
+
+        // url - те, що зберігається в базі; imageUrl - завжди повна адреса
+        const publicBase = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
+        res.json({ url, imageUrl: url.startsWith('/') ? `${publicBase}${url}` : url });
+    } catch (error) {
+        console.error('❌ Не вдалося зберегти фото:', error.message);
+        res.status(502).json({ error: 'Сховище фото тимчасово недоступне. Спробуйте ще раз або вставте посилання.' });
+    }
 });
 
 // ---------- Маршрути API ----------
@@ -176,6 +169,7 @@ if (require.main === module) {
         console.log(`Сервер запущено на порту ${PORT} 🚀`);
         console.log(`Swagger: http://localhost:${PORT}/api-docs 📖`);
         console.log(`Пошта: ${describeMailer()} 📧`);
+        console.log(`Фото: ${describeStorage()} 🖼️`);
     });
 }
 

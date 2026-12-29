@@ -267,6 +267,17 @@ const swaggerDocument = {
             }
         },
         '/promotions/{id}': {
+            get: {
+                tags: ['Promotions'],
+                summary: 'Одна акція за ID (сторінка /promo/:id та прев\'ю посилань)',
+                parameters: [
+                    { name: 'id', in: 'path', required: true, schema: { type: 'integer' } }
+                ],
+                responses: {
+                    200: { description: 'Дані акції та is_expired' },
+                    404: { description: 'Акцію не знайдено, її приховано або заклад не перевірено' }
+                }
+            },
             put: {
                 tags: ['Promotions'],
                 summary: 'Редагувати акцію (Merchant / Admin)',
@@ -485,7 +496,7 @@ const swaggerDocument = {
         '/upload': {
             post: {
                 tags: ['Upload'],
-                summary: 'Завантажити зображення на сервер (Multer)',
+                summary: 'Завантажити зображення (JPG, PNG, WEBP, GIF до 5 МБ) у Cloudflare R2',
                 security: [{ bearerAuth: [] }],
                 requestBody: {
                     required: true,
@@ -501,7 +512,9 @@ const swaggerDocument = {
                     }
                 },
                 responses: {
-                    200: { description: 'Повертає URL завантаженого файлу' }
+                    200: { description: 'Повертає URL завантаженого файлу' },
+                    400: { description: 'Не зображення або файл більший за 5 МБ' },
+                    502: { description: 'Сховище фото недоступне' }
                 }
             }
         },

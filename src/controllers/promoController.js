@@ -53,7 +53,7 @@ const readPromoForm = (body) => {
     return { data };
 };
 
-// Відсоток знижки з тексту ("-35%" -> 35, "1+1" -> 0) — для фільтра й сортування
+// Відсоток знижки з тексту ("-35%" -> 35, "1+1" -> 0) - для фільтра й сортування
 const DISCOUNT_PERCENT_SQL = `COALESCE(substring(pr.discount_value from '(\\d+)\\s*%')::int, 0)`;
 
 const SORTS = {
@@ -63,7 +63,7 @@ const SORTS = {
     rating: 'pl.rating DESC NULLS LAST, pr.id DESC'
 };
 
-// 📋 1. Публічний каталог: лише активні акції перевірених закладів.
+// 1. Публічний каталог: лише активні акції перевірених закладів.
 // Параметри: category_id, region_id, search, sort (newest|discount|ending_soon|rating),
 // min_discount (відсоток), ending_within_hours, limit + offset (пагінація).
 // Загальна кількість знайдених акцій повертається в заголовку X-Total-Count.
@@ -125,7 +125,32 @@ const getPromotions = async (req, res) => {
     }
 };
 
-// 💼 2. Акції моїх закладів (кабінет мерчанта): усі, включно з завершеними
+// Одна акція за id: для сторінки /promo/:id та прев'ю посилань у месенджерах.
+// Завершена акція теж повертається (is_expired), щоб старе посилання пояснювало, що сталося.
+const getPromotionById = async (req, res) => {
+    const id = toId(req.params.id);
+    if (!id) return res.status(404).json({ error: 'Акцію не знайдено' });
+
+    try {
+        const result = await db.query(
+            `${PROMO_SELECT}
+             WHERE pr.id = $1 AND pl.is_verified = TRUE AND pr.is_active = TRUE AND pr.is_hidden = FALSE`,
+            [id]
+        );
+        if (result.rowCount === 0) return res.status(404).json({ error: 'Акцію не знайдено' });
+
+        const { hidden_reason, is_hidden, ...promo } = result.rows[0];
+        res.json({
+            ...promo,
+            is_expired: Boolean(promo.end_date) && new Date(promo.end_date).getTime() <= Date.now()
+        });
+    } catch (error) {
+        console.error('❌ Помилка getPromotionById:', error.message);
+        res.status(500).json({ error: 'Помилка завантаження акції' });
+    }
+};
+
+// 2. Акції моїх закладів (кабінет мерчанта): усі, включно з завершеними
 // і тими, що чекають модерації закладу. Адмін бачить усі акції платформи.
 const getMyPromotions = async (req, res) => {
     const isAdmin = req.user.role === 'admin';
@@ -143,7 +168,7 @@ const getMyPromotions = async (req, res) => {
     }
 };
 
-// ➕ 3. Створити акцію — лише для власного закладу
+// 3. Створити акцію - лише для власного закладу
 const createPromotion = async (req, res) => {
     const { data, error } = readPromoForm(req.body);
     if (error) return res.status(400).json({ error });
@@ -176,7 +201,7 @@ const createPromotion = async (req, res) => {
     }
 };
 
-// ✏️ 4. Оновити акцію — лише свою; перенести можна теж лише у свій заклад
+// 4. Оновити акцію - лише свою; перенести можна теж лише у свій заклад
 const updatePromotion = async (req, res) => {
     const promoId = toId(req.params.id);
     if (!promoId) return res.status(404).json({ error: 'Акцію не знайдено' });
@@ -213,7 +238,7 @@ const updatePromotion = async (req, res) => {
     }
 };
 
-// 🗑️ 5. Видалити акцію — власник закладу або адмін
+// 5. Видалити акцію - власник закладу або адмін
 const deletePromotion = async (req, res) => {
     const promoId = toId(req.params.id);
     if (!promoId) return res.status(404).json({ error: 'Акцію не знайдено' });
@@ -233,6 +258,7 @@ const deletePromotion = async (req, res) => {
 
 module.exports = {
     getPromotions,
+    getPromotionById,
     getMyPromotions,
     createPromotion,
     updatePromotion,
